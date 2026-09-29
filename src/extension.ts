@@ -12,9 +12,9 @@ import { ConnectionsTree } from './ui/connectionsTree';
 import { ResultsPanel } from './ui/resultsPanel';
 import { DdlContentProvider, DDL_SCHEME, ddlUri } from './ui/ddlProvider';
 import { StatusBar } from './ui/statusbar';
+import { ConnectionForm } from './ui/connectionForm';
 import { CompletionProvider, SqlFormatProvider } from './providers/sqlProviders';
 import { splitSql, statementAt, extractBinds } from './core/splitter';
-import { loadTnsAliases } from './core/tns';
 
 export async function activate(context: vscode.ExtensionContext) {
   const output = vscode.window.createOutputChannel('SQLAdmin');
@@ -59,7 +59,7 @@ export async function activate(context: vscode.ExtensionContext) {
 
   /* ---------------- 连接管理（F1） ---------------- */
 
-  reg('sqladmin.addConnection', () => connectionWizard(store, sessions, tree));
+  reg('sqladmin.addConnection', () => ConnectionForm.open(store, tree));
   reg('sqladmin.createDemoConnection', async () => {
     const existing = (await store.list()).find((c) => c.type === 'mock');
     const cfg = existing ?? newConnectionConfig({
@@ -72,7 +72,8 @@ export async function activate(context: vscode.ExtensionContext) {
   });
   reg('sqladmin.editConnection', (node) => {
     const cfg = node?.kind === 'connection' ? node.cfg : undefined;
-    return cfg ? connectionWizard(store, sessions, tree, cfg) : undefined;
+    if (cfg) { ConnectionForm.open(store, tree, cfg); }
+    return undefined;
   });
   reg('sqladmin.duplicateConnection', async (node) => {
     if (node?.kind !== 'connection') { return; }
@@ -409,136 +410,4 @@ function refreshAllResults(sessions: SessionManager): void {
 
 /* ---------------- 连接向导（F1-01/03/05） ---------------- */
 
-async function connectionWizard(store: ConnectionStore, sessions: SessionManager, tree: ConnectionsTree, edit?: ConnectionConfig): Promise<void> {
-  const cfg = edit ? { ...edit } : newConnectionConfig();
 
-  // 1. 连接类型
-  const typePick = await vscode.window.showQuickPick([
-    { label: 'Oracle Database', value: 'oracle' as ConnectionType },
-    { label: 'Mock 演示数据库（无需 Oracle，内置 HR 示例库）', value: 'mock' as ConnectionType },
-    { label: 'PostgreSQL（预留，v1.0 支持）', value: 'postgres' as ConnectionType, picked: false, disabled: true } as vscode.QuickPickItem & { value: ConnectionType; disabled?: boolean },
-  ], { placeHolder: '连接类型', ignoreFocusOut: true });
-  if (!typePick) { return; }
-  if ((typePick as { disabled?: boolean }).disabled) {
-    vscode.window.showInformationMessage('SQLAdmin: PostgreSQL 支持预留中（F7-02），将在 v1.0 提供');
-    return;
-  }
-  cfg.type = typePick.value;
-
-  // 2. 名称
-  const name = await vscode.window.showInputBox({ prompt: '连接名称', value: cfg.name, ignoreFocusOut: true });
-  if (name === undefined) { return; }
-  cfg.name = name.trim() || 'New Connection';
-
-  // 3. 寻址模式（F1-05：基本 / TNS 别名 / 连接串）
-  if (cfg.type === 'oracle') {
-    const modePick = await vscode.window.showQuickPick([
-      { label: '基本（主机 / 端口 / 服务名）', value: 'basic' },
-      { label: 'TNS 别名（解析本机 tnsnames.ora）', value: 'tns' },
-      { label: '连接串（Easy Connect / 完整描述符）', value: 'connstring' },
-    ], { placeHolder: '连接模式', ignoreFocusOut: true });
-    if (!modePick) { return; }
-    cfg.mode = modePick.value as ConnectionConfig['mode'];
-
-    if (cfg.mode === 'basic') {
-      const host = await vscode.window.showInputBox({ prompt: '主机名', value: cfg.host || 'localhost', ignoreFocusOut: true });
-      if (host === undefined) { return; }
-      const port = await vscode.window.showInputBox({ prompt: '端口', value: String(cfg.port || 1521), ignoreFocusOut: true });
-      if (port === undefined) { return; }
-      const svc = await vscode.window.showInputBox({ prompt: '服务名（如 XEPDB1）', value: cfg.serviceName, ignoreFocusOut: true });
-      if (svc === undefined) { return; }
-      cfg.host = host.trim(); cfg.port = Number(port) || 1521; cfg.serviceName = svc.trim();
-    } else if (cfg.mode === 'tns') {
-      const tnsCustom: string = vscode.workspace.getConfiguration('sqladmin.tns').get('customPath') ?? cfg.tnsFile;
-      const tns = loadTnsAliases(tnsCustom);
-      if (tns.error) {
-        vscode.window.showWarningMessage(`SQLAdmin: ${tns.error}`);
-        const manual = await vscode.window.showInputBox({ prompt: '手动输入 tnsnames.ora 路径（留空跳过）', value: cfg.tnsFile, ignoreFocusOut: true });
-        if (manual === undefined) { return; }
-        cfg.tnsFile = manual.trim();
-        const retry = loadTnsAliases(cfg.tnsFile);
-        if (retry.error) { vscode.window.showErrorMessage(`SQLAdmin: ${retry.error}`); return; }
-        return tnsPick(retry, cfg, store, sessions, tree);
-      }
-      return tnsPick(tns, cfg, store, sessions, tree);
-    } else {
-      const cs = await vscode.window.showInputBox({
-        prompt: '连接串（Easy Connect 如 host:1521/service 或完整连接描述符）',
-        value: cfg.connectString, ignoreFocusOut: true,
-      });
-      if (cs === undefined) { return; }
-      cfg.connectString = cs.trim();
-    }
-  }
-
-  return credentialSteps(cfg, store, sessions, tree);
-}
-
-async function tnsPick(tns: ReturnType<typeof loadTnsAliases>, cfg: ConnectionConfig, store: ConnectionStore, sessions: SessionManager, tree: ConnectionsTree): Promise<void> {
-  const items = tns.entries.flatMap((e) => e.aliases.map((a) => ({
-    label: a,
-    description: e.host ? `${e.host}:${e.port ?? 1521}${e.service ? '/' + e.service : ''}` : '',
-    detail: e.description.split('\n').slice(0, 3).join(' '),
-  })));
-  const sel = await vscode.window.showQuickPick(items, {
-    placeHolder: `选择 TNS 别名（解析自 ${tns.file}，共 ${items.length} 个）`,
-    ignoreFocusOut: true,
-    matchOnDetail: true,
-  });
-  if (!sel) { return; }
-  cfg.tnsAlias = sel.label;
-  return credentialSteps(cfg, store, sessions, tree);
-}
-
-async function credentialSteps(cfg: ConnectionConfig, store: ConnectionStore, sessions: SessionManager, tree: ConnectionsTree): Promise<void> {
-  // 用户名 / 密码（F1-03）
-  const user = await vscode.window.showInputBox({ prompt: '用户名', value: cfg.username || (cfg.type === 'mock' ? 'HR' : ''), ignoreFocusOut: true });
-  if (user === undefined) { return; }
-  cfg.username = user.trim();
-  const pwd = await vscode.window.showInputBox({
-    prompt: '密码', password: true, value: cfg.password ?? (cfg.type === 'mock' ? 'demo' : ''),
-    ignoreFocusOut: true, placeHolder: cfg.type === 'mock' ? '演示连接默认 demo' : '',
-  });
-  if (pwd === undefined) { return; }
-  cfg.password = pwd;
-  const savePwdPick = await vscode.window.showQuickPick([
-    { label: '保存密码（VS Code 安全存储，永不明文写入配置）', value: true },
-    { label: '不保存密码（每次连接时询问）', value: false },
-  ], { placeHolder: '密码保存策略', ignoreFocusOut: true });
-  if (!savePwdPick) { return; }
-  cfg.savePassword = savePwdPick.value;
-
-  const rolePick = await vscode.window.showQuickPick([
-    { label: 'default', value: 'default' }, { label: 'SYSDBA', value: 'sysdba' }, { label: 'SYSOPER', value: 'sysoper' },
-  ], { placeHolder: '角色', ignoreFocusOut: true });
-  if (!rolePick) { return; }
-  cfg.role = rolePick.value as ConnectionConfig['role'];
-  const roPick = await vscode.window.showQuickPick([
-    { label: '否（允许编辑数据）', value: false }, { label: '是·只读连接（禁止结果编辑与 DML 确认）', value: true },
-  ], { placeHolder: '只读连接？（生产环境建议开启）', ignoreFocusOut: true });
-  if (!roPick) { return; }
-  cfg.readOnly = roPick.value;
-
-  // 测试连接
-  const testPick = await vscode.window.showQuickPick([
-    { label: '测试连接', value: 'test' }, { label: '直接保存', value: 'save' },
-  ], { placeHolder: '下一步', ignoreFocusOut: true });
-  if (!testPick) { return; }
-  if (testPick.value === 'test') {
-    const { createDriver } = await import('./driver/registry');
-    try {
-      const tester = createDriver(cfg);
-      const r = await tester.testConnection(cfg.password);
-      if (r.ok) { vscode.window.showInformationMessage(`SQLAdmin: ✓ 连接成功 — ${r.detail}`); }
-      else {
-        const cont = await vscode.window.showErrorMessage(`SQLAdmin: ✗ ${r.detail}`, '仍然保存', '返回修改');
-        if (cont !== '仍然保存') { return credentialSteps(cfg, store, sessions, tree); }
-      }
-    } catch (e) {
-      vscode.window.showErrorMessage(`SQLAdmin: ${String(e)}`);
-    }
-  }
-  await store.save(cfg, cfg.password);
-  tree.refresh();
-  vscode.window.showInformationMessage(`SQLAdmin: 连接「${cfg.name}」已保存`);
-}
