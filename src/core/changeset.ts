@@ -27,14 +27,14 @@ export function generatePreviewSql(change: RowChange): string {
       const { old, new: nv } = change.changes[c];
       return `${quoteIdent(c)} = :b${i + 1}  /* ${previewValue(old)} -> ${previewValue(nv)} */`;
     });
-    return `UPDATE ${table}\n   SET ${sets.join(',\n       ')}\n WHERE ROWID = :rowid;`;
+    return `UPDATE ${table}\n   SET ${sets.join(',\n       ')}\n WHERE ROWID = :b_rowid;`;
   }
   if (change.kind === 'insert') {
     const cols = Object.keys(change.values);
     const binds = cols.map((c, i) => `:i${i + 1}`).join(', ');
     return `INSERT INTO ${table} (${cols.map(quoteIdent).join(', ')})\nVALUES (${binds});`;
   }
-  return `DELETE FROM ${table}\n WHERE ROWID = :rowid;`;
+  return `DELETE FROM ${table}\n WHERE ROWID = :b_rowid;`;
 }
 
 /** 变更集整体预览 */
@@ -50,14 +50,15 @@ export interface GeneratedDml { sql: string; binds: Record<string, unknown> }
 
 export function generateDml(change: RowChange): GeneratedDml {
   const table = change.schema ? `${quoteIdent(change.schema)}.${quoteIdent(change.table)}` : quoteIdent(change.table);
+  // 绑定名不得用 rowid：ROWID 是保留字，真实 Oracle 报 ORA-01745
   if (change.kind === 'update') {
     const cols = Object.keys(change.changes);
-    const binds: Record<string, unknown> = { rowid: change.rowId };
+    const binds: Record<string, unknown> = { b_rowid: change.rowId };
     const sets = cols.map((c, i) => {
       binds[`b${i + 1}`] = change.changes[c].new;
       return `${quoteIdent(c)} = :b${i + 1}`;
     });
-    return { sql: `UPDATE ${table} SET ${sets.join(', ')} WHERE ROWID = :rowid`, binds };
+    return { sql: `UPDATE ${table} SET ${sets.join(', ')} WHERE ROWID = :b_rowid`, binds };
   }
   if (change.kind === 'insert') {
     const cols = Object.keys(change.values);
@@ -68,7 +69,7 @@ export function generateDml(change: RowChange): GeneratedDml {
     });
     return { sql: `INSERT INTO ${table} (${cols.map(quoteIdent).join(', ')}) VALUES (${holders.join(', ')})`, binds };
   }
-  return { sql: `DELETE FROM ${table} WHERE ROWID = :rowid`, binds: { rowid: change.rowId } };
+  return { sql: `DELETE FROM ${table} WHERE ROWID = :b_rowid`, binds: { b_rowid: change.rowId } };
 }
 
 /** 变更集容器：UI 持有，提交/回滚收口 */

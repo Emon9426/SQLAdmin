@@ -258,7 +258,7 @@ export class OracleDriver implements IDbDriver {
 
   async listSchemas(): Promise<string[]> {
     const r = await this.execute(
-      `SELECT username FROM all_users ORDER BY username`, {}, { maxRows: 5000 },
+      `SELECT username FROM all_users ORDER BY username`, {}, { maxRows: 5000, preferEditable: false },
     );
     return (r.rows ?? []).map((row) => String(row[0]));
   }
@@ -309,7 +309,8 @@ export class OracleDriver implements IDbDriver {
 
   async getDdl(ref: DbObjectRef): Promise<string> {
     const typeMap: Record<string, string> = {
-      TABLE: 'TABLE', VIEW: 'TABLE', 'MATERIALIZED VIEW': 'MATERIALIZED_VIEW', SEQUENCE: 'SEQUENCE',
+      // VIEW 必须映射为 'VIEW'：DBMS_METADATA.GET_DDL('TABLE', 视图) 会报 ORA-31608
+      TABLE: 'TABLE', VIEW: 'VIEW', 'MATERIALIZED VIEW': 'MATERIALIZED_VIEW', SEQUENCE: 'SEQUENCE',
       PROCEDURE: 'PROCEDURE', FUNCTION: 'FUNCTION', PACKAGE: 'PACKAGE', TRIGGER: 'TRIGGER',
       SYNONYM: 'SYNONYM', TYPE: 'TYPE', JOB: 'PROCOBJ', 'DB LINK': 'DB_LINK',
     };
@@ -332,15 +333,15 @@ export class OracleDriver implements IDbDriver {
     if (!conn) { return []; }
     const lines: string[] = [];
     try {
+      // GET_LINES 的 VARRAY 绑定 thin 模式不支持（ORA-06550），改用 GET_LINE 标量循环
       for (;;) {
-        const r = await conn.execute('BEGIN DBMS_OUTPUT.GET_LINES(:lines, :nump); END;', {
-          lines: { dir: oracledbModule!.BIND_OUT, type: oracledbModule!.STRING, maxSize: 32767 },
-          nump: { val: 50, dir: oracledbModule!.BIND_INOUT, type: oracledbModule!.NUMBER },
+        const r = await conn.execute('BEGIN DBMS_OUTPUT.GET_LINE(:line, :status); END;', {
+          line: { dir: oracledbModule!.BIND_OUT, type: oracledbModule!.STRING, maxSize: 32767 },
+          status: { dir: oracledbModule!.BIND_OUT, type: oracledbModule!.NUMBER },
         }, {});
-        const out = r.outBinds.lines as string[];
-        const n = Number(r.outBinds.nump);
-        for (let i = 0; i < n; i++) { if (out[i] !== undefined && out[i] !== null) { lines.push(out[i]); } }
-        if (n < 50) { break; }
+        if (Number(r.outBinds.status) === 1) { break; } // 1 = 无更多行
+        lines.push(String(r.outBinds.line));
+        if (lines.length >= 500) { break; } // 防御性上限
       }
     } catch {
       /* DBMS_OUTPUT 不可用时静默 */

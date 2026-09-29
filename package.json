@@ -205,6 +205,7 @@
     "build:test": "tsc -p tsconfig.json",
     "test:unit": "npm run build:test && mocha out/test/unit/**/*.test.js --reporter spec --timeout 20000",
     "test:integration": "npm run build:test && node out/test/integration/runTest.js",
+    "test:oracle": "npm run build:test && mocha out/test/integration/oracle.test.js --reporter spec --timeout 180000",
     "test": "npm run test:unit && npm run test:integration",
     "package:vsix": "vsce package"
   },

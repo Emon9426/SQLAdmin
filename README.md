@@ -81,6 +81,35 @@ npm run package:vsix   # 打包 vsix
 
 集成测试通过 `@vscode/test-electron` 在独立 VS Code 实例中运行，全流程（连接/查询/编辑/提交/回滚/导出/对象浏览/DDL/格式化）跑在 Mock 驱动上，无需真实 Oracle。
 
+### 🗄️ 本地 Oracle 实库测试（可选）
+
+Docker 就绪后，起一个 Oracle Database Free 容器（首次启动需等待就绪，faststart 变体约 1 分钟）：
+
+```bash
+# 镜像二选一：
+#   ghcr.io/gvenzl/oracle-free —— 社区构建的 Oracle Free 镜像（国内网络可直连 ghcr.io，无需登录）
+docker pull ghcr.io/gvenzl/oracle-free:23-slim-faststart
+docker run -d --name oracle-free -p 1521:1521 -e ORACLE_PASSWORD=SqlAdmin123 \
+  -v oracle-free-data:/opt/oracle/oradata ghcr.io/gvenzl/oracle-free:23-slim-faststart
+
+#   container-registry.oracle.com/database/free —— Oracle 官方镜像（网页上接受许可后需 docker login）
+docker run -d --name oracle-free -p 1521:1521 -e ORACLE_PWD=SqlAdmin123 \
+  -v oracle-free-data:/opt/oracle/oradata container-registry.oracle.com/database/free:23.5
+
+docker logs -f oracle-free   # 等待 DATABASE IS READY TO USE!（gvenzl 镜像也可用 docker inspect 看 Health 状态）
+```
+
+跑实库集成测试（在 `FREEPDB1` 中自动重建 HR 用户并灌入与 Mock 对齐的种子数据）：
+
+```bash
+SQLADMIN_ORA_ENABLED=1 npm run test:oracle   # Git Bash / Linux / macOS
+# PowerShell: $env:SQLADMIN_ORA_ENABLED='1'; npm run test:oracle
+```
+
+实库测试**默认跳过**（未设置 `SQLADMIN_ORA_ENABLED` / `SQLADMIN_ORA_CONN` 时显示 pending），不影响常规 `npm test` 与 CI。可用环境变量：`SQLADMIN_ORA_CONN`（默认 `127.0.0.1:1521/FREEPDB1`）、`SQLADMIN_ORA_PASSWORD`（HR 密码，默认与 `ORACLE_PWD` 一致）、`SQLADMIN_ORA_SYS_PASSWORD`（SYSTEM 密码）。驱动走 thin 模式纯 JS 连接，测试机无需安装 Oracle 客户端。
+
+> **本机环境备注（受限网络下的安装形态）**：本机未装 Docker Desktop（官方源被 SNI 阻断），改为 **WSL2 内运行 docker-ce**：发行版 `ubuntu-docker`（Ubuntu 24.04，数据在 `D:\WSL\ubuntu-docker`），镜像 `ghcr.io/gvenzl/oracle-free:23-slim-faststart` 经 GitHub Actions 中继下载（`docker save | zstd` 发为 release 资产再 `docker load`）。容器 `oracle-free` 带 `--restart unless-stopped`，密码 `SqlAdmin123`。开机自启：注册表 `HKCU\...\Run` → `wscript.exe ~\Downloads\sqladmin\SQLAdminOracleWSL.vbs`（登录时拉起 WSL/docker/容器并保持会话；WSL 空闲会自动回收发行版，必须有常驻会话钉住）。手动启动：`wsl -d ubuntu-docker` 后 `docker start oracle-free`。
+
 ## 📄 许可证
 
 [Apache-2.0](LICENSE)。第三方组件：[oracledb](https://github.com/oracle/node-oracledb)（Apache-2.0/UPL-1.0）、[exceljs](https://github.com/exceljs/exceljs)（MIT）、[sql-formatter](https://github.com/sql-formatter-org/sql-formatter)（MIT）。

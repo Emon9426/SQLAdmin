@@ -11,9 +11,9 @@ describe('changeset · 变更集', () => {
     const dml = generateDml(cs.all[0]);
     assert.strictEqual(
       dml.sql,
-      'UPDATE "HR"."EMPLOYEES" SET "LAST_NAME" = :b1, "SALARY" = :b2 WHERE ROWID = :rowid',
+      'UPDATE "HR"."EMPLOYEES" SET "LAST_NAME" = :b1, "SALARY" = :b2 WHERE ROWID = :b_rowid',
     );
-    assert.deepStrictEqual(dml.binds, { rowid: 'AAAW1s', b1: 'Gietz-Wagner', b2: 9200 });
+    assert.deepStrictEqual(dml.binds, { b_rowid: 'AAAW1s', b1: 'Gietz-Wagner', b2: 9200 });
   });
 
   it('INSERT/DELETE 生成', () => {
@@ -22,7 +22,7 @@ describe('changeset · 变更集', () => {
     cs.addDelete('HR', 'EMPLOYEES', 'AAAW9x');
     const [ins, del] = cs.all;
     assert.strictEqual(generateDml(ins).sql, 'INSERT INTO "HR"."EMPLOYEES" ("EMPLOYEE_ID", "LAST_NAME") VALUES (:i1, :i2)');
-    assert.strictEqual(generateDml(del).sql, 'DELETE FROM "HR"."EMPLOYEES" WHERE ROWID = :rowid');
+    assert.strictEqual(generateDml(del).sql, 'DELETE FROM "HR"."EMPLOYEES" WHERE ROWID = :b_rowid');
   });
 
   it('summary 统计', () => {
