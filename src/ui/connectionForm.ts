@@ -6,8 +6,9 @@
 import * as vscode from 'vscode';
 import { ConnectionConfig, newConnectionConfig } from '../driver/types';
 import { ConnectionStore } from './connectionStore';
-import { ConnectionsTree } from './connectionsTree';
+
 import { loadTnsAliases } from '../core/tns';
+import { deriveConnectionName } from './objectBrowserState';
 import { buildConnectionFormHtml, FormValues } from './connectionFormHtml';
 
 
@@ -16,7 +17,7 @@ export class ConnectionForm {
   private readonly panel: vscode.WebviewPanel;
   private testing = false;
 
-  static open(store: ConnectionStore, tree: ConnectionsTree | undefined, edit?: ConnectionConfig): void {
+  static open(store: ConnectionStore, tree: { refresh(): void } | undefined, edit?: ConnectionConfig): void {
     if (ConnectionForm.current) {
       ConnectionForm.current.rebind(store, tree, edit);
       ConnectionForm.current.panel.reveal();
@@ -25,7 +26,7 @@ export class ConnectionForm {
     new ConnectionForm(store, tree, edit);
   }
 
-  private constructor(private store: ConnectionStore, private tree: ConnectionsTree | undefined, private edit?: ConnectionConfig) {
+  private constructor(private store: ConnectionStore, private tree: { refresh(): void } | undefined, private edit?: ConnectionConfig) {
     this.panel = vscode.window.createWebviewPanel(
       'sqladmin.connectionForm',
       edit ? `编辑连接：${edit.name}` : '新建连接',
@@ -38,14 +39,14 @@ export class ConnectionForm {
     void this.render();
   }
 
-  private rebind(store: ConnectionStore, tree: ConnectionsTree | undefined, edit?: ConnectionConfig): void {
+  private rebind(store: ConnectionStore, tree: { refresh(): void } | undefined, edit?: ConnectionConfig): void {
     this.store = store; this.tree = tree; this.edit = edit;
     this.panel.title = edit ? `编辑连接：${edit.name}` : '新建连接';
     void this.render();
   }
 
   private async render(): Promise<void> {
-    const cfg = this.edit ?? newConnectionConfig();
+    const cfg = this.edit ?? newConnectionConfig({ name: '' }); // 新连接不预填默认名（避免「New Connection」前缀）
     const tns = loadTnsAliases(vscode.workspace.getConfiguration('sqladmin.tns').get('customPath') ?? '');
     this.panel.webview.html = buildConnectionFormHtml({
       cfg,
@@ -105,6 +106,7 @@ export class ConnectionForm {
   }
 
   private async doSave(v: FormValues): Promise<void> {
+    if (!v.name) { v.name = deriveConnectionName(v); } // 留空自动命名：user@service
     const cfg = this.buildConfig(v, this.edit ?? newConnectionConfig());
     const pwd = await this.resolvePassword(v);
     if (cfg.type !== 'mock' && cfg.savePassword && pwd === undefined) {

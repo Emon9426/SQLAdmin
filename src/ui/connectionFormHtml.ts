@@ -81,7 +81,7 @@ export function buildConnectionFormHtml(o: ConnectionFormHtmlOptions): string {
   <button type="button" data-v="oracle">Oracle</button>
   <button type="button" data-v="mock">Mock 演示库</button>
 </div></div></div>
-<div class="row"><label>连接名称</label><div class="ctl"><input type="text" id="f-name" placeholder="如 本地 Oracle 26ai Free"></div></div>
+<div class="row"><label>连接名称</label><div class="ctl"><input type="text" id="f-name" placeholder="留空自动命名（如 HR@FREEPDB1）"></div></div>
 
 <div id="sec-oracle">
 <h3>Oracle 寻址</h3>
@@ -183,16 +183,13 @@ function setStatus(cls, text) {
   const el = document.getElementById('status');
   el.className = cls; el.textContent = text;
 }
+// 名称留空合法：保存时由宿主自动命名（user@service）；测试连接无需名称
 document.getElementById('btn-test').addEventListener('click', () => {
-  const g = gather();
-  if (!g.name) { setStatus('err', '请先填写连接名称'); return; }
   setStatus('busy', '正在测试连接…');
-  vscode.postMessage({ kind: 'test', values: g });
+  vscode.postMessage({ kind: 'test', values: gather() });
 });
 document.getElementById('btn-save').addEventListener('click', () => {
-  const g = gather();
-  if (!g.name) { setStatus('err', '请先填写连接名称'); return; }
-  vscode.postMessage({ kind: 'save', values: g });
+  vscode.postMessage({ kind: 'save', values: gather() });
 });
 document.getElementById('btn-cancel').addEventListener('click', () => vscode.postMessage({ kind: 'cancel' }));
 

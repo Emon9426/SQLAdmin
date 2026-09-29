@@ -101,6 +101,15 @@ describe('connectionForm · 连接表单 webview（jsdom 实执行）', () => {
     assert.ok(!/<script[\s\S]*?<\/script>[\s\S]*?<x>/.test(html), '用户值不得逃逸出脚本注入点');
   });
 
+  it('新建模式：名称不预填默认值（防「New Connection」前缀事故），placeholder 提示自动命名', () => {
+    const f = loadForm();
+    assert.strictEqual($(f, 'f-name').value, '', '新连接名称必须为空');
+    // 保存时留空由宿主 deriveConnectionName 自动命名（objectBrowserState 单测覆盖）
+    $(f, 'f-name').value = '';
+    $(f, 'btn-save').click();
+    assert.ok(posted(f.win).some((m) => m.kind === 'save' && m.values?.name === ''), '空名称原样上送，由宿主派生');
+  });
+
   it('正向：测试连接/保存/取消均发消息且携带表单值', () => {
     const f = loadForm();
     $(f, 'f-name').value = 'IT-FORM';
@@ -125,15 +134,12 @@ describe('connectionForm · 连接表单 webview（jsdom 实执行）', () => {
     assert.ok(!hidden('m-cs') && hidden('m-basic'), 'connstring 模式显示连接串区、隐藏基本区');
   });
 
-  it('反向：名称为空时测试/保存均被拦截（不发消息，状态行报错）', () => {
+  it('名称留空合法（自动命名）：保存消息照发且携带空名称', () => {
     const f = loadForm();
-    const before = posted(f.win).length;
-    $(f, 'btn-test').click();
     $(f, 'btn-save').click();
-    assert.strictEqual(posted(f.win).length, before, '空名称不得发出任何消息');
-    const status = f.doc.getElementById('status')!;
-    assert.strictEqual(status.className, 'err');
-    assert.ok(status.textContent!.includes('连接名称'));
+    const last = posted(f.win).slice(-1)[0];
+    assert.strictEqual(last?.kind, 'save');
+    assert.strictEqual(last?.values?.name, '', '空名称原样上送，由宿主 deriveConnectionName 派生');
   });
 
   it('反向：非法端口等异常输入不致脚本抛错（宿主侧回退 1521）', () => {

@@ -140,11 +140,6 @@
         "category": "SQLAdmin"
       },
       {
-        "command": "sqladmin.selectSchema",
-        "title": "切换浏览 Schema",
-        "category": "SQLAdmin"
-      },
-      {
         "command": "sqladmin.refreshTree",
         "title": "刷新对象树",
         "category": "SQLAdmin"
@@ -211,8 +206,9 @@
     "views": {
       "sqladmin-explorer": [
         {
-          "id": "sqladmin.connections",
-          "name": "连接"
+          "type": "webview",
+          "id": "sqladmin.objectBrowser",
+          "name": "对象浏览器"
         }
       ]
     },
@@ -223,40 +219,6 @@
       }
     ],
     "menus": {
-      "view/item/context": [
-        {
-          "command": "sqladmin.editConnection",
-          "when": "view == sqladmin.connections && viewItem == connection"
-        },
-        {
-          "command": "sqladmin.duplicateConnection",
-          "when": "view == sqladmin.connections && viewItem == connection"
-        },
-        {
-          "command": "sqladmin.removeConnection",
-          "when": "view == sqladmin.connections && viewItem == connection"
-        },
-        {
-          "command": "sqladmin.disconnect",
-          "when": "view == sqladmin.connections && viewItem == connection"
-        },
-        {
-          "command": "sqladmin.openTableData",
-          "when": "view == sqladmin.connections && viewItem == object.table"
-        },
-        {
-          "command": "sqladmin.viewDdl",
-          "when": "view == sqladmin.connections && viewItem =~ /^object/"
-        },
-        {
-          "command": "sqladmin.generateSelect",
-          "when": "view == sqladmin.connections && viewItem == object.table"
-        },
-        {
-          "command": "sqladmin.generateInsert",
-          "when": "view == sqladmin.connections && viewItem == object.table"
-        }
-      ]
     },
     "languages": [
       {

@@ -8,12 +8,13 @@ import { OracleDriver, configureOracleMode } from './driver/oracleDriver';
 import { MockDriver, resetMockDatabase } from './driver/mockDriver';
 import { ConnectionStore } from './ui/connectionStore';
 import { SessionManager, SessionInfo } from './sessions/sessionManager';
-import { ConnectionsTree } from './ui/connectionsTree';
+import { ObjectBrowserView } from './ui/objectBrowserView';
 import { ResultsPanel } from './ui/resultsPanel';
 import { DdlContentProvider, DDL_SCHEME, ddlUri } from './ui/ddlProvider';
 import { StatusBar } from './ui/statusbar';
 import { ConnectionForm } from './ui/connectionForm';
 import { WindowKind, windowKindForUri, WINDOW_TEMPLATES } from './ui/windowKinds';
+import { deriveConnectionName } from './ui/objectBrowserState';
 import { CompletionProvider, SqlFormatProvider } from './providers/sqlProviders';
 import { splitSql, statementAt, extractBinds } from './core/splitter';
 
@@ -36,13 +37,35 @@ export async function activate(context: vscode.ExtensionContext) {
 
   const store = new ConnectionStore(context);
   const sessions = new SessionManager(store);
-  const tree = new ConnectionsTree(store, sessions);
+  const objectBrowser = new ObjectBrowserView(store, sessions, {
+    connect: async (cfg) => ensureSession(sessions, cfg, undefined),
+    newWindow: (kind) => executeNewWindow(kind),
+  });
+  context.subscriptions.push(vscode.window.registerWebviewViewProvider(ObjectBrowserView.viewId, objectBrowser));
+  /** 兼容既有调用点：tree.refresh() 转发到对象浏览器刷新 */
+  const tree = { refresh: () => objectBrowser.refresh() };
+
+  /** 新建窗口的会话解析：对象浏览器活动连接 → 任一已连接 → 引导建连接（全程无 QuickPick） */
+  const sessionForNewWindow = (): SessionInfo | undefined => {
+    const session = objectBrowser.activeSession() ?? sessions.all()[0];
+    if (!session) {
+      vscode.window.showInformationMessage('SQLAdmin: 请先连接数据库（对象浏览器中选择连接并「连接」，或先创建连接）');
+      void vscode.commands.executeCommand('sqladmin.addConnection');
+      return undefined;
+    }
+    return session;
+  };
+  const executeNewWindow = (kind: WindowKind) => {
+    const session = sessionForNewWindow();
+    if (!session) { return undefined; }
+    return openTypedWindowWith(kind, session);
+  };
   gStore = store;
   gTree = tree;
+  gBrowser = objectBrowser;
   const statusBar = new StatusBar(sessions);
   const completion = new CompletionProvider(sessions);
   context.subscriptions.push(
-    vscode.window.registerTreeDataProvider('sqladmin.connections', tree),
     vscode.workspace.registerTextDocumentContentProvider(DDL_SCHEME, new DdlContentProvider(sessions)),
     statusBar,
     vscode.languages.registerCompletionItemProvider(['sqladmin-sql', 'sql'], completion, '.', ' '),
@@ -70,23 +93,6 @@ export async function activate(context: vscode.ExtensionContext) {
     await ensureSession(sessions, cfg, tree);
     vscode.window.showInformationMessage('SQLAdmin: 演示连接就绪（内存 HR 示例库：EMPLOYEES 14 行 / DEPARTMENTS 6 行）');
     await vscode.commands.executeCommand('sqladmin.newWorksheet');
-  });
-  reg('sqladmin.selectSchema', async (node) => {
-    const connectionId = node?.kind === 'schemaSelector' ? node.connectionId : undefined;
-    if (!connectionId) { return; }
-    const session = sessions.sessionsOfConnection(connectionId)[0];
-    if (!session) { vscode.window.showWarningMessage('SQLAdmin: 会话已断开，请先连接'); return; }
-    const current = tree.currentBrowseSchema(connectionId);
-    try {
-      const schemas = await session.driver.listSchemas();
-      const pick = await vscode.window.showQuickPick(schemas.map((x) => ({ label: x, description: x === current ? '当前' : '' })), {
-        placeHolder: '选择对象树要浏览的 Schema（不影响会话 CURRENT_SCHEMA）',
-        ignoreFocusOut: true,
-      });
-      if (pick) { tree.setBrowseSchema(connectionId, pick.label); }
-    } catch (e) {
-      vscode.window.showErrorMessage(`SQLAdmin: Schema 列表加载失败 — ${String(e)}`);
-    }
   });
   reg('sqladmin.editConnection', (node) => {
     const cfg = node?.kind === 'connection' ? node.cfg : undefined;
@@ -134,7 +140,7 @@ export async function activate(context: vscode.ExtensionContext) {
   /* ---------------- 工作台与执行（F2） ---------------- */
 
   reg('sqladmin.newWorksheet', async () => {
-    const session = await pickSessionInteractive(sessions);
+    const session = sessionForNewWindow();
     if (!session) { return; }
     const doc = await vscode.workspace.openTextDocument({ language: 'sqladmin-sql', content: '-- SQLAdmin 工作台 · Ctrl+Enter 执行当前语句 / Ctrl+Shift+Enter 执行脚本\n' });
     const editor = await vscode.window.showTextDocument(doc, { preview: false });
@@ -154,14 +160,9 @@ export async function activate(context: vscode.ExtensionContext) {
     output.appendLine(`新建${kind} 窗口 ${doc.uri.toString()} → 会话 ${session.id}`);
     return doc;
   };
-  const openTypedWindow = async (kind: WindowKind) => {
-    const session = await pickSessionInteractive(sessions);
-    if (!session) { return; }
-    return openTypedWindowWith(kind, session);
-  };
-  reg('sqladmin.newTestWindow', () => openTypedWindow('test'));
-  reg('sqladmin.newExplainWindow', () => openTypedWindow('explain'));
-  reg('sqladmin.newProgramWindow', () => openTypedWindow('program'));
+  reg('sqladmin.newTestWindow', () => executeNewWindow('test'));
+  reg('sqladmin.newExplainWindow', () => executeNewWindow('explain'));
+  reg('sqladmin.newProgramWindow', () => executeNewWindow('program'));
 
   reg('sqladmin.runStatement', () => runInEditor(sessions, output, 'statement', windowKinds, compileDiags));
   reg('sqladmin.runScript', () => runInEditor(sessions, output, 'script', windowKinds, compileDiags));
@@ -274,7 +275,7 @@ export async function activate(context: vscode.ExtensionContext) {
 
   // 测试/演示 API（集成测试使用）
   const api = {
-    sessions, store, tree, output, windowKinds,
+    sessions, store, tree, output, windowKinds, objectBrowser,
     openTypedWindowWith,
     resetMock: () => resetMockDatabase(),
     createSessionFor: async (cfg: ConnectionConfig) => ensureSession(sessions, cfg, tree),
@@ -291,7 +292,8 @@ export function deactivate(): void {
 /* ======================= 辅助函数 ======================= */
 
 let gStore: ConnectionStore;
-let gTree: ConnectionsTree;
+let gTree: { refresh(): void };
+let gBrowser: { activeSession(): SessionInfo | undefined } | undefined;
 
 function fetchRows(): number {
   return vscode.workspace.getConfiguration('sqladmin').get('defaultFetchRows') ?? 500;
@@ -309,7 +311,7 @@ async function pickConnection(store: ConnectionStore): Promise<ConnectionConfig 
   return sel?.cfg;
 }
 
-async function ensureSession(sessions: SessionManager, cfg: ConnectionConfig, tree: ConnectionsTree | undefined) {
+async function ensureSession(sessions: SessionManager, cfg: ConnectionConfig, tree: { refresh(): void } | undefined) {
   const existing = sessions.sessionsOfConnection(cfg.id);
   if (existing.length > 0) { return existing[0]; }
   try {
@@ -321,26 +323,6 @@ async function ensureSession(sessions: SessionManager, cfg: ConnectionConfig, tr
     gTree?.refresh();
     return undefined;
   }
-}
-
-async function pickSessionInteractive(sessions: SessionManager) {
-  const live = sessions.all();
-  const livePicks = live.map((s) => ({
-    label: `${s.connectionName} · ${s.driver.currentSchema}`,
-    description: `会话 ${s.id}（已连接）`,
-    session: s,
-  }));
-  const connPicks = (await gStore.list()).map((c) => ({ label: c.name, description: c.type, conn: c }));
-  const all = [...livePicks, ...connPicks];
-  if (all.length === 0) {
-    vscode.window.showInformationMessage('SQLAdmin: 请先创建连接');
-    await vscode.commands.executeCommand('sqladmin.addConnection');
-    return undefined;
-  }
-  const sel = all.length === 1 ? all[0] : await vscode.window.showQuickPick(all, { placeHolder: '选择数据库会话' });
-  if (!sel) { return undefined; }
-  if ('session' in sel) { return sel.session; }
-  return ensureSession(sessions, sel.conn, undefined);
 }
 
 /** Test 窗口语义：整块执行 PL/SQL（不切分），:绑定变量 询问值，DBMS_OUTPUT 随结果面板回收 */
@@ -365,7 +347,7 @@ async function runTestWindow(editor: vscode.TextEditor, session: SessionInfo, se
   } else {
     logs.push(`✓ PL/SQL 块执行完成 · ${res.durationMs} ms`);
   }
-  if (res.dbmsOutput?.length) { logs.push(...res.dbmsOutput.map((l) => `DBMS_OUTPUT: ${l}`)); }
+  if (res.dbmsOutput?.length) { logs.push(...res.dbmsOutput.map((l: string) => `DBMS_OUTPUT: ${l}`)); }
   output.appendLine(`[${session.connectionName}] TEST ${res.error ? '✗' : '✓'} (${Date.now() - t0}ms)`);
   const panel = ResultsPanel.forKey(editor.document.uri.toString(), session.id, sessions, async () => undefined);
   panel.setReloadContext(async () => undefined, '');
@@ -448,9 +430,11 @@ async function runProgramWindow(editor: vscode.TextEditor, session: SessionInfo,
 
 async function pickActiveSession(sessions: SessionManager) {
   const key = vscode.window.activeTextEditor?.document.uri.toString();
-  const active = sessions.active(key);
+  const active = sessions.active(key) ?? gBrowser?.activeSession() ?? sessions.all()[0];
   if (active) { return active; }
-  return pickSessionInteractive(sessions);
+  vscode.window.showInformationMessage('SQLAdmin: 无可用数据库连接——请先在对象浏览器中连接，或创建新连接');
+  void vscode.commands.executeCommand('sqladmin.addConnection');
+  return undefined;
 }
 
 const bindValueCache = new Map<string, Record<string, unknown>>();
@@ -529,7 +513,7 @@ async function runInEditor(sessions: SessionManager, output: vscode.OutputChanne
     } else {
       logs.push(`✓ 语句 ${logs.length + 1} (第 ${lineNo} 行): ${res.kind} · ${res.message ?? ''} · ${res.durationMs} ms`);
     }
-    if (res.dbmsOutput?.length) { logs.push(...res.dbmsOutput.map((l) => `DBMS_OUTPUT: ${l}`)); }
+    if (res.dbmsOutput?.length) { logs.push(...res.dbmsOutput.map((l: string) => `DBMS_OUTPUT: ${l}`)); }
     output.appendLine(`[${session.connectionName}] ${res.error ? '✗' : '✓'} ${stmt.text.slice(0, 80)} (${Date.now() - t0}ms)`);
   }
 
