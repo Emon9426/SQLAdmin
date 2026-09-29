@@ -210,6 +210,39 @@ describe('SQLAdmin 集成（Mock 模拟实机）', function () {
     await api.sessions.closeSession(sro.id);
   });
 
+  it('TC-15 对象树：PL/SQL Developer 风格类型分组 + Schema 选择器（F5-01）', async () => {
+    const connNode = (await api.tree.getChildren())[0];
+    assert.strictEqual(connNode.kind, 'connection', '根节点应为连接');
+    const children = await api.tree.getChildren(connNode);
+    // 第一个子节点 = Schema 选择器（默认会话 schema）
+    assert.strictEqual(children[0].kind, 'schemaSelector');
+    assert.strictEqual(children[0].schema, 'HR');
+    // 其后为类型分组：代码对象在前、存储对象在后
+    const types = children.slice(1).map((c: any) => c.objectType);
+    assert.deepStrictEqual(types, [
+      'FUNCTION', 'PROCEDURE', 'PACKAGE', 'PACKAGE BODY', 'TYPE', 'TYPE BODY', 'TRIGGER',
+      'TABLE', 'INDEX', 'VIEW', 'MATERIALIZED VIEW', 'SEQUENCE', 'SYNONYM',
+    ], '分组顺序应与 PL/SQL Developer 风格一致');
+    // 正向：表分组列出对象
+    const tableNode = children.find((c: any) => c.objectType === 'TABLE');
+    const objs = await api.tree.getChildren(tableNode);
+    assert.ok(objs.some((o: any) => o.kind === 'object' && o.ref.name === 'EMPLOYEES' && o.ref.type === 'TABLE'));
+    // 反向：无数据的分组显示（无）而非报错
+    const idxNode = children.find((c: any) => c.objectType === 'INDEX');
+    const empty = await api.tree.getChildren(idxNode);
+    assert.strictEqual(empty.length, 1);
+    assert.strictEqual(empty[0].kind, 'info', '空分组应为 info 节点');
+    // Schema 选择器：仅影响浏览（切换后选择器与分组 schema 联动）
+    api.tree.setBrowseSchema(connNode.cfg.id, 'SH');
+    assert.strictEqual(api.tree.currentBrowseSchema(connNode.cfg.id), 'SH');
+    const children2 = await api.tree.getChildren(connNode);
+    assert.strictEqual(children2[0].schema, 'SH', '切换后选择器指向新 Schema');
+    assert.strictEqual(children2[1].schema, 'SH', '分组节点使用浏览 Schema');
+    const shTables = await api.tree.getChildren(children2.find((c: any) => c.objectType === 'TABLE'));
+    assert.strictEqual(shTables[0].kind, 'info', 'SH 无表 → （无）');
+    api.tree.setBrowseSchema(connNode.cfg.id, 'HR');
+  });
+
   after(async () => {
     // 清理测试连接
     for (const c of await api.store.list()) {

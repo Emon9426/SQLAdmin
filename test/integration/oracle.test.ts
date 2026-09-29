@@ -17,13 +17,15 @@
 import * as assert from 'assert';
 import { OracleDriver } from '../../src/driver/oracleDriver';
 import { newConnectionConfig, RowChange } from '../../src/driver/types';
-import { HR_SEED, sysCreateUserSql, SYS_GRANTS } from '../fixtures/oracleSeed';
+import { HR_SEED, sysCreateUserSql, sysGrantsSql } from '../fixtures/oracleSeed';
 
 // oracledb 6.x 未随包发布类型声明，与 src/driver/oracleDriver.ts 一致采用 require
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const oracledb: any = require('oracledb');
 
 const CONN = process.env.SQLADMIN_ORA_CONN ?? '127.0.0.1:1521/FREEPDB1';
+/** 测试专用账号：与用户手工测试用的 HR 隔离，避免 DROP USER 冲突（ORA-01940） */
+const TEST_USER = process.env.SQLADMIN_ORA_TESTUSER ?? 'SQLADMIN_IT';
 const PASSWORD = process.env.SQLADMIN_ORA_PASSWORD ?? 'SqlAdmin123';
 const SYS_PASSWORD = process.env.SQLADMIN_ORA_SYS_PASSWORD ?? PASSWORD;
 const ENABLED = process.env.SQLADMIN_ORA_ENABLED === '1' || process.env.SQLADMIN_ORA_CONN !== undefined;
@@ -36,17 +38,17 @@ const ENABLED = process.env.SQLADMIN_ORA_ENABLED === '1' || process.env.SQLADMIN
     // 1) SYSTEM：重建 HR 用户（幂等）
     const sys = await oracledb.getConnection({ user: 'system', password: SYS_PASSWORD, connectString: CONN });
     try {
-      await sys.execute('DROP USER HR CASCADE');
+      await sys.execute(`DROP USER ${TEST_USER} CASCADE`);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
       if (!/ORA-01918/.test(msg)) { throw e; } // 不存在则忽略
     }
-    await sys.execute(sysCreateUserSql(PASSWORD));
-    await sys.execute(SYS_GRANTS);
+    await sys.execute(sysCreateUserSql(TEST_USER, PASSWORD));
+    await sys.execute(sysGrantsSql(TEST_USER));
     await sys.close();
 
     // 2) HR：灌入与 Mock 对齐的种子数据
-    const hr = await oracledb.getConnection({ user: 'HR', password: PASSWORD, connectString: CONN });
+    const hr = await oracledb.getConnection({ user: TEST_USER, password: PASSWORD, connectString: CONN });
     for (const stmt of HR_SEED) {
       await hr.execute(stmt, {}, { autoCommit: true });
     }
@@ -55,7 +57,7 @@ const ENABLED = process.env.SQLADMIN_ORA_ENABLED === '1' || process.env.SQLADMIN
     // 3) 被测驱动（走与插件完全相同的代码路径：thin 模式 + 连接串）
     driver = new OracleDriver(newConnectionConfig({
       name: 'IT-ORA', type: 'oracle', mode: 'connstring', connectString: CONN,
-      username: 'HR', password: PASSWORD, savePassword: false,
+      username: TEST_USER, password: PASSWORD, savePassword: false,
     }));
     await driver.connect(PASSWORD);
   });
@@ -67,7 +69,7 @@ const ENABLED = process.env.SQLADMIN_ORA_ENABLED === '1' || process.env.SQLADMIN
 
   it('ORA-01 连接：currentSchema=HR，testConnection 返回版本横幅', async () => {
     assert.ok(driver.isConnected());
-    assert.strictEqual(driver.currentSchema, 'HR');
+    assert.strictEqual(driver.currentSchema, TEST_USER);
     const t = await driver.testConnection(PASSWORD);
     assert.ok(t.ok, t.detail);
     assert.ok(/Oracle/i.test(t.detail), `横幅应含 Oracle：${t.detail}`);
@@ -90,7 +92,7 @@ const ENABLED = process.env.SQLADMIN_ORA_ENABLED === '1' || process.env.SQLADMIN
     const oldSalary = q.rows![0][7]; // __ROWID__ 之后的第 7 列 = SALARY（与 Mock 布局一致）
     assert.strictEqual(oldSalary, 8300);
 
-    const ch: RowChange = { kind: 'update', schema: 'HR', table: 'EMPLOYEES', rowId, changes: { SALARY: { old: oldSalary, new: 9999 } } };
+    const ch: RowChange = { kind: 'update', schema: TEST_USER, table: 'EMPLOYEES', rowId, changes: { SALARY: { old: oldSalary, new: 9999 } } };
     const { applied, errors } = await driver.applyChangeset([ch]);
     assert.deepStrictEqual({ applied, errors }, { applied: 1, errors: [] });
     await driver.commit();
@@ -102,7 +104,7 @@ const ENABLED = process.env.SQLADMIN_ORA_ENABLED === '1' || process.env.SQLADMIN
   it('ORA-04 ROLLBACK 丢弃未提交更改（对应 TC-04）', async () => {
     const q = await driver.execute('SELECT * FROM EMPLOYEES WHERE EMPLOYEE_ID = 100', {}, { maxRows: 10 });
     const rowId = String(q.rows![0][0]);
-    const ch: RowChange = { kind: 'update', schema: 'HR', table: 'EMPLOYEES', rowId, changes: { SALARY: { old: 24000, new: 1 } } };
+    const ch: RowChange = { kind: 'update', schema: TEST_USER, table: 'EMPLOYEES', rowId, changes: { SALARY: { old: 24000, new: 1 } } };
     await driver.applyChangeset([ch]);
     await driver.rollback();
     const q2 = await driver.execute('SELECT * FROM EMPLOYEES WHERE EMPLOYEE_ID = 100', {}, { maxRows: 10 });
@@ -120,7 +122,7 @@ const ENABLED = process.env.SQLADMIN_ORA_ENABLED === '1' || process.env.SQLADMIN
 
   it('ORA-06 变更集 INSERT → COMMIT → DELETE 往返', async () => {
     const ins: RowChange = {
-      kind: 'insert', schema: 'HR', table: 'EMPLOYEES',
+      kind: 'insert', schema: TEST_USER, table: 'EMPLOYEES',
       values: {
         EMPLOYEE_ID: 207, FIRST_NAME: 'Test', LAST_NAME: 'User', EMAIL: 'TUSER',
         HIRE_DATE: new Date('2008-01-01T00:00:00Z'), JOB_ID: 'IT_PROG', SALARY: 5000, DEPARTMENT_ID: 60,
@@ -134,7 +136,7 @@ const ENABLED = process.env.SQLADMIN_ORA_ENABLED === '1' || process.env.SQLADMIN
     assert.strictEqual(r.rows![0][0], 1, 'INSERT 提交后可查到');
 
     const q = await driver.execute('SELECT * FROM EMPLOYEES WHERE EMPLOYEE_ID = 207', {}, { maxRows: 10 });
-    const del: RowChange = { kind: 'delete', schema: 'HR', table: 'EMPLOYEES', rowId: String(q.rows![0][0]) };
+    const del: RowChange = { kind: 'delete', schema: TEST_USER, table: 'EMPLOYEES', rowId: String(q.rows![0][0]) };
     await driver.applyChangeset([del]);
     await driver.commit();
     r = await driver.execute('SELECT COUNT(*) FROM EMPLOYEES WHERE EMPLOYEE_ID = 207', {}, { maxRows: 10 });
@@ -152,34 +154,34 @@ const ENABLED = process.env.SQLADMIN_ORA_ENABLED === '1' || process.env.SQLADMIN
 
   it('ORA-08 元数据：schema/对象/列描述/表 DDL（对应 TC-08）', async () => {
     const schemas = await driver.listSchemas();
-    assert.ok(schemas.includes('HR'), 'all_users 应包含 HR');
-    const tables = await driver.listObjects('HR', 'TABLE');
+    assert.ok(schemas.includes(TEST_USER), 'all_users 应包含 HR');
+    const tables = await driver.listObjects(TEST_USER, 'TABLE');
     assert.ok(tables.some((t) => t.name === 'EMPLOYEES'), `表列表应含 EMPLOYEES: ${tables.map((t) => t.name).join(',')}`);
     assert.ok(tables.some((t) => t.name === 'DEPARTMENTS'));
 
-    const { columns } = await driver.describeTable('HR', 'EMPLOYEES');
+    const { columns } = await driver.describeTable(TEST_USER, 'EMPLOYEES');
     assert.strictEqual(columns.length, 9);
     const empId = columns.find((c) => c.name === 'EMPLOYEE_ID')!;
     assert.strictEqual(empId.dataType, 'NUMBER(6,0)');
     assert.strictEqual(empId.isPrimaryKey, true);
     assert.strictEqual(columns.find((c) => c.name === 'SALARY')!.comment, '月薪');
 
-    const ddl = await driver.getDdl({ schema: 'HR', type: 'TABLE', name: 'EMPLOYEES' });
-    assert.ok(ddl.includes('CREATE TABLE "HR"."EMPLOYEES"'), `DBMS_METADATA 输出异常：${ddl.slice(0, 120)}`);
+    const ddl = await driver.getDdl({ schema: TEST_USER, type: 'TABLE', name: 'EMPLOYEES' });
+    assert.ok(ddl.includes(`CREATE TABLE "${TEST_USER}"."EMPLOYEES"`), `DBMS_METADATA 输出异常：${ddl.slice(0, 120)}`);
   });
 
   it('ORA-09 代码对象浏览：视图/过程/序列 DDL', async () => {
-    const views = await driver.listObjects('HR', 'VIEW');
+    const views = await driver.listObjects(TEST_USER, 'VIEW');
     assert.ok(views.some((v) => v.name === 'EMP_DETAILS_VIEW'), '视图列表应含 EMP_DETAILS_VIEW');
-    const viewDdl = await driver.getDdl({ schema: 'HR', type: 'VIEW', name: 'EMP_DETAILS_VIEW' });
-    assert.ok(/CREATE (OR REPLACE )?(FORCE )?(EDITIONABLE )?VIEW "HR"\."EMP_DETAILS_VIEW"/i.test(viewDdl), `视图 DDL 异常：${viewDdl.slice(0, 120)}`);
-    const procs = await driver.listObjects('HR', 'PROCEDURE');
+    const viewDdl = await driver.getDdl({ schema: TEST_USER, type: 'VIEW', name: 'EMP_DETAILS_VIEW' });
+    assert.ok(viewDdl.includes(`VIEW "${TEST_USER}"."EMP_DETAILS_VIEW"`), `视图 DDL 异常：${viewDdl.slice(0, 120)}`);
+    const procs = await driver.listObjects(TEST_USER, 'PROCEDURE');
     assert.ok(procs.some((p) => p.name === 'SECURE_DML'));
     assert.ok(procs.some((p) => p.name === 'ADD_JOB_HISTORY'));
 
-    const ddl = await driver.getDdl({ schema: 'HR', type: 'PROCEDURE', name: 'SECURE_DML' });
+    const ddl = await driver.getDdl({ schema: TEST_USER, type: 'PROCEDURE', name: 'SECURE_DML' });
     assert.ok(ddl.includes('PROCEDURE') && ddl.includes('SECURE_DML'), `过程 DDL 异常：${ddl.slice(0, 120)}`);
-    const seqDdl = await driver.getDdl({ schema: 'HR', type: 'SEQUENCE', name: 'SEQ_EMPLOYEES' });
+    const seqDdl = await driver.getDdl({ schema: TEST_USER, type: 'SEQUENCE', name: 'SEQ_EMPLOYEES' });
     assert.ok(/START WITH\s+207/i.test(seqDdl), `序列 DDL 异常：${seqDdl.slice(0, 120)}`);
   });
 
@@ -187,6 +189,26 @@ const ENABLED = process.env.SQLADMIN_ORA_ENABLED === '1' || process.env.SQLADMIN
     const r = await driver.execute("BEGIN DBMS_OUTPUT.PUT_LINE('hello sqladmin'); END;", {}, {});
     assert.ok(!r.error, r.error);
     assert.ok((r.dbmsOutput ?? []).includes('hello sqladmin'), `应回收输出：${JSON.stringify(r.dbmsOutput)}`);
+  });
+
+  it('ORA-12 PL/SQL Developer 风格分组：包体/类型体/索引 列举与 DDL', async () => {
+    const pkgBodies = await driver.listObjects(TEST_USER, 'PACKAGE BODY');
+    assert.ok(pkgBodies.some((o) => o.name === 'EMP_PKG'), `包体列表应含 EMP_PKG: ${pkgBodies.map((o) => o.name).join(',')}`);
+    const typeBodies = await driver.listObjects(TEST_USER, 'TYPE BODY');
+    assert.ok(typeBodies.some((o) => o.name === 'T_ADDRESS'), '类型体列表应含 T_ADDRESS');
+    const indexes = await driver.listObjects(TEST_USER, 'INDEX');
+    assert.ok(indexes.some((o) => o.name === 'IX_EMPLOYEES_DEPT'), `索引列表应含 IX_EMPLOYEES_DEPT: ${indexes.map((o) => o.name).join(',')}`);
+
+    const ddl = await driver.getDdl({ schema: TEST_USER, type: 'PACKAGE BODY', name: 'EMP_PKG' });
+    assert.ok(ddl.includes('total_salary'), `包体 DDL 应含实现体：${ddl.slice(0, 120)}`);
+    const tbDdl = await driver.getDdl({ schema: TEST_USER, type: 'TYPE BODY', name: 'T_ADDRESS' });
+    assert.ok(tbDdl.includes('full_address'), `类型体 DDL 应含成员函数：${tbDdl.slice(0, 120)}`);
+    const idxDdl = await driver.getDdl({ schema: TEST_USER, type: 'INDEX', name: 'IX_EMPLOYEES_DEPT' });
+    assert.ok(new RegExp(`CREATE +INDEX +"${TEST_USER}"\."IX_EMPLOYEES_DEPT"`, 'i').test(idxDdl), `索引 DDL 异常：${idxDdl.slice(0, 120)}`);
+
+    // 反向：无对象的类型返回空数组（不抛错）——树上显示（无）
+    const mviews = await driver.listObjects(TEST_USER, 'MATERIALIZED VIEW');
+    assert.deepStrictEqual(mviews, [], '无 MV 时应为空数组');
   });
 
   it('ORA-11 错误映射：ORA-00942', async () => {

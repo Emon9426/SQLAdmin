@@ -7,11 +7,16 @@
  */
 
 /** 以 SYSTEM 执行：重建 HR 用户（若不存在，DROP 的 ORA-01918 由调用方忽略） */
-export function sysCreateUserSql(password: string): string {
-  return `CREATE USER HR IDENTIFIED BY "${password}" DEFAULT TABLESPACE USERS QUOTA UNLIMITED ON USERS`;
+export function sysCreateUserSql(user: string, password: string): string {
+  return `CREATE USER ${user} IDENTIFIED BY "${password}" DEFAULT TABLESPACE USERS QUOTA UNLIMITED ON USERS`;
 }
 
-export const SYS_GRANTS = 'GRANT CONNECT, RESOURCE, CREATE VIEW, CREATE SYNONYM TO HR';
+export const SYS_GRANTS = 'GRANT CONNECT, RESOURCE, CREATE VIEW, CREATE SYNONYM TO SQLADMIN_IT';
+
+/** 按目标用户名渲染授权（种子 SQL 本身无 schema 前缀，落在执行者 schema） */
+export function sysGrantsSql(user: string): string {
+  return `GRANT CONNECT, RESOURCE, CREATE VIEW, CREATE SYNONYM TO ${user}`;
+}
 
 /** 以 HR 执行：表 + 数据 + 代码对象（列结构/行数据与 Mock 一一对应） */
 export const HR_SEED: string[] = [
@@ -91,6 +96,14 @@ END SECURE_DML;`,
   `CREATE OR REPLACE PACKAGE EMP_PKG AS
   FUNCTION total_salary(p_dept_id NUMBER) RETURN NUMBER;
 END EMP_PKG;`,
+  `CREATE OR REPLACE PACKAGE BODY EMP_PKG AS
+  FUNCTION total_salary(p_dept_id NUMBER) RETURN NUMBER IS
+    v_total NUMBER := 0;
+  BEGIN
+    SELECT SUM(salary) INTO v_total FROM employees WHERE department_id = p_dept_id;
+    RETURN v_total;
+  END;
+END EMP_PKG;`,
   `CREATE OR REPLACE FUNCTION GET_SALARY (p_empno NUMBER) RETURN NUMBER AS
   v_sal NUMBER;
 BEGIN
@@ -100,10 +113,18 @@ END GET_SALARY;`,
   // :old/:new 会同时被 OCI 与 node-oracledb thin 的绑定扫描误判（ORA-01008 / PLS-00103），
   // 改用动态 SQL + CHR(58) 拼出冒号，源文本中不出现 :bind 形态
   `BEGIN EXECUTE IMMEDIATE 'CREATE OR REPLACE TRIGGER UPDATE_JOB_HISTORY AFTER UPDATE OF job_id ON employees FOR EACH ROW BEGIN INSERT INTO job_history VALUES (' || CHR(58) || 'old.employee_id, ' || CHR(58) || 'old.hire_date, ' || CHR(58) || 'old.job_id); END;'; END;`,
+  'CREATE INDEX IX_EMPLOYEES_DEPT ON EMPLOYEES (DEPARTMENT_ID)',
   'CREATE SEQUENCE SEQ_EMPLOYEES START WITH 207 INCREMENT BY 1 NOCACHE',
-  'CREATE OR REPLACE SYNONYM EMP FOR HR.EMPLOYEES',
+  'CREATE OR REPLACE SYNONYM EMP FOR SQLADMIN_IT.EMPLOYEES',
   `CREATE OR REPLACE TYPE T_ADDRESS AS OBJECT (
   street VARCHAR2(40),
-  city VARCHAR2(30)
+  city VARCHAR2(30),
+  MEMBER FUNCTION full_address RETURN VARCHAR2
 )`,
+  `CREATE OR REPLACE TYPE BODY T_ADDRESS AS
+  MEMBER FUNCTION full_address RETURN VARCHAR2 IS
+  BEGIN
+    RETURN street || ', ' || city;
+  END;
+END;`,
 ];

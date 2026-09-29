@@ -70,6 +70,23 @@ export async function activate(context: vscode.ExtensionContext) {
     vscode.window.showInformationMessage('SQLAdmin: 演示连接就绪（内存 HR 示例库：EMPLOYEES 14 行 / DEPARTMENTS 6 行）');
     await vscode.commands.executeCommand('sqladmin.newWorksheet');
   });
+  reg('sqladmin.selectSchema', async (node) => {
+    const connectionId = node?.kind === 'schemaSelector' ? node.connectionId : undefined;
+    if (!connectionId) { return; }
+    const session = sessions.sessionsOfConnection(connectionId)[0];
+    if (!session) { vscode.window.showWarningMessage('SQLAdmin: 会话已断开，请先连接'); return; }
+    const current = tree.currentBrowseSchema(connectionId);
+    try {
+      const schemas = await session.driver.listSchemas();
+      const pick = await vscode.window.showQuickPick(schemas.map((x) => ({ label: x, description: x === current ? '当前' : '' })), {
+        placeHolder: '选择对象树要浏览的 Schema（不影响会话 CURRENT_SCHEMA）',
+        ignoreFocusOut: true,
+      });
+      if (pick) { tree.setBrowseSchema(connectionId, pick.label); }
+    } catch (e) {
+      vscode.window.showErrorMessage(`SQLAdmin: Schema 列表加载失败 — ${String(e)}`);
+    }
+  });
   reg('sqladmin.editConnection', (node) => {
     const cfg = node?.kind === 'connection' ? node.cfg : undefined;
     if (cfg) { ConnectionForm.open(store, tree, cfg); }

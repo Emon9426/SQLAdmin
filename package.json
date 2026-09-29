@@ -125,6 +125,11 @@
         "category": "SQLAdmin"
       },
       {
+        "command": "sqladmin.selectSchema",
+        "title": "切换浏览 Schema",
+        "category": "SQLAdmin"
+      },
+      {
         "command": "sqladmin.refreshTree",
         "title": "刷新对象树",
         "category": "SQLAdmin"

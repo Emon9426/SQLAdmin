@@ -313,6 +313,7 @@ export class OracleDriver implements IDbDriver {
       TABLE: 'TABLE', VIEW: 'VIEW', 'MATERIALIZED VIEW': 'MATERIALIZED_VIEW', SEQUENCE: 'SEQUENCE',
       PROCEDURE: 'PROCEDURE', FUNCTION: 'FUNCTION', PACKAGE: 'PACKAGE', TRIGGER: 'TRIGGER',
       SYNONYM: 'SYNONYM', TYPE: 'TYPE', JOB: 'PROCOBJ', 'DB LINK': 'DB_LINK',
+      'PACKAGE BODY': 'PACKAGE_BODY', 'TYPE BODY': 'TYPE_BODY', INDEX: 'INDEX',
     };
     const r = await this.execute(
       `SELECT DBMS_METADATA.GET_DDL(:otype, :oname, :owner) FROM DUAL`,

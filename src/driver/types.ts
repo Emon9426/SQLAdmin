@@ -55,11 +55,16 @@ export function newConnectionConfig(partial: Partial<ConnectionConfig> = {}): Co
 
 export type ObjectType =
   | 'TABLE' | 'VIEW' | 'MATERIALIZED VIEW' | 'SEQUENCE' | 'PROCEDURE'
-  | 'FUNCTION' | 'PACKAGE' | 'TRIGGER' | 'SYNONYM' | 'TYPE' | 'JOB' | 'DB LINK';
+  | 'FUNCTION' | 'PACKAGE' | 'PACKAGE BODY' | 'TRIGGER' | 'SYNONYM' | 'TYPE'
+  | 'TYPE BODY' | 'INDEX' | 'JOB' | 'DB LINK';
 
+/**
+ * 对象树分类（F5-01）：PL/SQL Developer 风格——连接下直接按对象类型分组，
+ * 浏览的 Schema 由选择器决定（默认会话 currentSchema）。代码对象在前、存储对象在后。
+ */
 export const OBJECT_TYPES: readonly ObjectType[] = [
-  'TABLE', 'VIEW', 'MATERIALIZED VIEW', 'SEQUENCE', 'PROCEDURE',
-  'FUNCTION', 'PACKAGE', 'TRIGGER', 'SYNONYM', 'TYPE',
+  'FUNCTION', 'PROCEDURE', 'PACKAGE', 'PACKAGE BODY', 'TYPE', 'TYPE BODY',
+  'TRIGGER', 'TABLE', 'INDEX', 'VIEW', 'MATERIALIZED VIEW', 'SEQUENCE', 'SYNONYM',
 ] as const;
 
 export interface DbObjectRef {
