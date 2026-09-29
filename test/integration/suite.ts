@@ -243,6 +243,40 @@ describe('SQLAdmin 集成（Mock 模拟实机）', function () {
     api.tree.setBrowseSchema(connNode.cfg.id, 'HR');
   });
 
+  it('TC-16 四类窗口（PL/SQL Developer 风格）+ 文件执行语义', async () => {
+    // 命令注册
+    const cmds = await vscode.commands.getCommands(true);
+    for (const c of ['sqladmin.newTestWindow', 'sqladmin.newExplainWindow', 'sqladmin.newProgramWindow']) {
+      assert.ok(cmds.includes(c), `命令应注册: ${c}`);
+    }
+    const s0 = api.sessions.all()[0];
+
+    // Test 窗口：创建即注册类型并绑定会话（执行不弹会话选择）
+    const testDoc = await api.openTypedWindowWith('test', s0);
+    assert.strictEqual(api.windowKinds.get(testDoc.uri.toString()), 'test', 'Test 窗口类型已注册');
+    assert.strictEqual(api.sessions.active(testDoc.uri.toString())?.id, s0.id, '编辑器绑定会话');
+    assert.ok(testDoc.getText().includes('DBMS_OUTPUT'), 'Test 模板内容');
+    await vscode.commands.executeCommand('sqladmin.runStatement');
+    assert.ok(s0.driver.isConnected(), 'Test 窗口执行整块 PL/SQL 后会话仍连接');
+
+    // 执行计划窗口：Mock 驱动不支持 → 提示而不崩溃（反向）
+    const planDoc = await api.openTypedWindowWith('explain', s0);
+    assert.strictEqual(api.windowKinds.get(planDoc.uri.toString()), 'explain');
+    await vscode.commands.executeCommand('sqladmin.runStatement');
+    assert.ok(s0.driver.isConnected(), 'Mock 下执行计划被拦截且不崩溃');
+
+    // 程序窗口：Mock 编译（DDL）语义
+    const progDoc = await api.openTypedWindowWith('program', s0);
+    assert.strictEqual(api.windowKinds.get(progDoc.uri.toString()), 'program');
+    await vscode.commands.executeCommand('sqladmin.runStatement');
+    assert.ok(s0.driver.isConnected(), '程序窗口编译语义可执行');
+
+    // 磁盘后缀语义：.pkb 文件 → 程序窗口；.sql → SQL 窗口
+    const { windowKindForUri } = require('../../src/ui/windowKinds');
+    assert.strictEqual(windowKindForUri('file:///d/ws/pkg_body.pkb'), 'program');
+    assert.strictEqual(windowKindForUri('file:///d/ws/query.sql'), 'sql');
+  });
+
   after(async () => {
     // 清理测试连接
     for (const c of await api.store.list()) {

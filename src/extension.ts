@@ -7,12 +7,13 @@ import { registerDriver } from './driver/registry';
 import { OracleDriver, configureOracleMode } from './driver/oracleDriver';
 import { MockDriver, resetMockDatabase } from './driver/mockDriver';
 import { ConnectionStore } from './ui/connectionStore';
-import { SessionManager } from './sessions/sessionManager';
+import { SessionManager, SessionInfo } from './sessions/sessionManager';
 import { ConnectionsTree } from './ui/connectionsTree';
 import { ResultsPanel } from './ui/resultsPanel';
 import { DdlContentProvider, DDL_SCHEME, ddlUri } from './ui/ddlProvider';
 import { StatusBar } from './ui/statusbar';
 import { ConnectionForm } from './ui/connectionForm';
+import { WindowKind, windowKindForUri, WINDOW_TEMPLATES } from './ui/windowKinds';
 import { CompletionProvider, SqlFormatProvider } from './providers/sqlProviders';
 import { splitSql, statementAt, extractBinds } from './core/splitter';
 
@@ -142,8 +143,28 @@ export async function activate(context: vscode.ExtensionContext) {
     output.appendLine(`新建工作台 ${doc.uri.toString()} → 会话 ${session.id}`);
   });
 
-  reg('sqladmin.runStatement', () => runInEditor(sessions, output, 'statement'));
-  reg('sqladmin.runScript', () => runInEditor(sessions, output, 'script'));
+  const windowKinds = new Map<string, WindowKind>();
+  const compileDiags = vscode.languages.createDiagnosticCollection('sqladmin-compile');
+  context.subscriptions.push(compileDiags);
+  const openTypedWindowWith = async (kind: WindowKind, session: SessionInfo) => {
+    const doc = await vscode.workspace.openTextDocument({ language: 'sqladmin-sql', content: WINDOW_TEMPLATES[kind] });
+    await vscode.window.showTextDocument(doc, { preview: false });
+    windowKinds.set(doc.uri.toString(), kind);
+    sessions.bindEditor(session.id, doc.uri.toString());
+    output.appendLine(`新建${kind} 窗口 ${doc.uri.toString()} → 会话 ${session.id}`);
+    return doc;
+  };
+  const openTypedWindow = async (kind: WindowKind) => {
+    const session = await pickSessionInteractive(sessions);
+    if (!session) { return; }
+    return openTypedWindowWith(kind, session);
+  };
+  reg('sqladmin.newTestWindow', () => openTypedWindow('test'));
+  reg('sqladmin.newExplainWindow', () => openTypedWindow('explain'));
+  reg('sqladmin.newProgramWindow', () => openTypedWindow('program'));
+
+  reg('sqladmin.runStatement', () => runInEditor(sessions, output, 'statement', windowKinds, compileDiags));
+  reg('sqladmin.runScript', () => runInEditor(sessions, output, 'script', windowKinds, compileDiags));
 
   /* ---------------- 事务（F3-09） ---------------- */
 
@@ -253,7 +274,8 @@ export async function activate(context: vscode.ExtensionContext) {
 
   // 测试/演示 API（集成测试使用）
   const api = {
-    sessions, store, tree, output,
+    sessions, store, tree, output, windowKinds,
+    openTypedWindowWith,
     resetMock: () => resetMockDatabase(),
     createSessionFor: async (cfg: ConnectionConfig) => ensureSession(sessions, cfg, tree),
   };
@@ -321,6 +343,109 @@ async function pickSessionInteractive(sessions: SessionManager) {
   return ensureSession(sessions, sel.conn, undefined);
 }
 
+/** Test 窗口语义：整块执行 PL/SQL（不切分），:绑定变量 询问值，DBMS_OUTPUT 随结果面板回收 */
+async function runTestWindow(editor: vscode.TextEditor, session: SessionInfo, sessions: SessionManager, output: vscode.OutputChannel): Promise<void> {
+  const text = editor.document.getText().trim();
+  if (!text) { vscode.window.showInformationMessage('SQLAdmin: Test 窗口为空'); return; }
+  const binds = extractBinds(text);
+  const values: Record<string, unknown> = {};
+  const cached = bindValueCache.get(session.id) ?? {};
+  for (const b of binds) {
+    const input = await vscode.window.showInputBox({ prompt: `Test 窗口绑定变量 :${b}`, value: String(cached[b] ?? ''), ignoreFocusOut: true });
+    if (input === undefined) { vscode.window.showInformationMessage('SQLAdmin: 已取消执行（绑定变量未赋值）'); return; }
+    values[b] = input === '' ? null : (isNaN(Number(input)) ? input : Number(input));
+  }
+  if (binds.length > 0) { bindValueCache.set(session.id, { ...cached, ...values }); }
+  const t0 = Date.now();
+  const res = await session.driver.execute(text, values, { maxRows: fetchRows() });
+  const logs: string[] = [];
+  if (res.error) {
+    logs.push(`✗ ${res.error}`);
+    if (isConnectionError(res.error)) { await sessions.handleConnectionError(session.id, res.error); }
+  } else {
+    logs.push(`✓ PL/SQL 块执行完成 · ${res.durationMs} ms`);
+  }
+  if (res.dbmsOutput?.length) { logs.push(...res.dbmsOutput.map((l) => `DBMS_OUTPUT: ${l}`)); }
+  output.appendLine(`[${session.connectionName}] TEST ${res.error ? '✗' : '✓'} (${Date.now() - t0}ms)`);
+  const panel = ResultsPanel.forKey(editor.document.uri.toString(), session.id, sessions, async () => undefined);
+  panel.setReloadContext(async () => undefined, '');
+  await panel.showResults([], logs);
+}
+
+/** 执行计划窗口：EXPLAIN PLAN + DBMS_XPLAN，只读文档并排展示（估算计划） */
+async function runExplainWindow(editor: vscode.TextEditor, session: SessionInfo, output: vscode.OutputChannel): Promise<void> {
+  if (!session.driver.capabilities.supportsExplainPlan) {
+    vscode.window.showInformationMessage('SQLAdmin: 当前驱动不支持执行计划（Mock 演示库）——请使用 Oracle 连接');
+    return;
+  }
+  const doc = editor.document;
+  const text = doc.getText();
+  const stmt = (editor.selection && !editor.selection.isEmpty)
+    ? doc.getText(editor.selection)
+    : statementAt(text, doc.offsetAt(editor.selection.active))?.text;
+  if (!stmt) { vscode.window.showInformationMessage('SQLAdmin: 光标处未找到语句'); return; }
+  const clean = stmt.trim().replace(/;+\s*$/, '');
+  const explain = await session.driver.execute(`EXPLAIN PLAN FOR ${clean}`, {}, { preferEditable: false });
+  if (explain.error) { vscode.window.showErrorMessage(`SQLAdmin: ${explain.error}`); return; }
+  const plan = await session.driver.execute(
+    `SELECT PLAN_TABLE_OUTPUT FROM TABLE(DBMS_XPLAN.DISPLAY(NULL, NULL, 'TYPICAL'))`,
+    {}, { preferEditable: false, maxRows: 1000 },
+  );
+  if (plan.error) { vscode.window.showErrorMessage(`SQLAdmin: ${plan.error}`); return; }
+  const planText = (plan.rows ?? []).map((r) => String(r[0] ?? '')).join('\n');
+  const content = `-- 执行计划（EXPLAIN PLAN · 优化器估算，非实际运行统计）\n-- 语句: ${clean.replace(/\s+/g, ' ').slice(0, 160)}\n\n${planText}\n`;
+  const show = await vscode.workspace.openTextDocument({ language: 'sqladmin-sql', content });
+  await vscode.window.showTextDocument(show, { viewColumn: vscode.ViewColumn.Beside, preview: true });
+  output.appendLine(`[${session.connectionName}] EXPLAIN PLAN ✓ (${(plan.rows ?? []).length} 行计划)`);
+}
+
+/** 程序窗口：整文件编译（CREATE OR REPLACE...），失败按 USER_ERRORS 行号标红诊断 */
+async function runProgramWindow(editor: vscode.TextEditor, session: SessionInfo, output: vscode.OutputChannel,
+  compileDiags?: vscode.DiagnosticCollection): Promise<void> {
+  const doc = editor.document;
+  const text = doc.getText().trim();
+  if (!text) { vscode.window.showInformationMessage('SQLAdmin: 程序窗口为空'); return; }
+  const res = await session.driver.execute(text, {}, { preferEditable: false });
+  const uri = doc.uri;
+  const fileName = uri.path.split('/').pop() ?? uri.toString();
+  // 注意：带编译错误的 CREATE OR REPLACE 在 OCI 层可能"成功"（对象 INVALID、错误仅在 USER_ERRORS），
+  // 因此无论 execute 是否报错都必须查 USER_ERRORS 判定编译结果
+  const errs = await session.driver.execute(
+    `SELECT name, type, line, position, SUBSTR(text, 1, 400) FROM user_errors ORDER BY sequence`,
+    {}, { preferEditable: false, maxRows: 200 },
+  );
+  const errRows = (errs.rows ?? []) as unknown[][];
+  if (!res.error && errRows.length === 0) {
+    compileDiags?.set(uri, []);
+    const okLogs = [`✓ 编译成功（${fileName}） · ${res.durationMs} ms`];
+    if (res.dbmsOutput?.length) { okLogs.push(...res.dbmsOutput.map((l) => `DBMS_OUTPUT: ${l}`)); }
+    output.appendLine(`[${session.connectionName}] COMPILE ✓ ${fileName}`);
+    vscode.window.showInformationMessage(`SQLAdmin: ✓ 编译成功（${fileName}）`);
+    return;
+  }
+  // 失败：USER_ERRORS 提供行/列号（诊断标红数据源）
+  const diags: vscode.Diagnostic[] = [];
+  const logs: string[] = res.error ? [`✗ ${res.error}`] : ['✗ 编译错误（对象状态 INVALID）'];
+  if (!errs.error) {
+    for (const row of errRows) {
+      const [name, type, line, pos, msg] = row as [string, string, number, number, string];
+      const message = String(msg ?? '').trim();
+      logs.push(`${type} ${name} · 第 ${line} 行第 ${pos} 列: ${message}`);
+      const l = Math.min(Math.max(0, Number(line) - 1), doc.lineCount - 1);
+      const c = Math.max(0, Number(pos) - 1);
+      const lineText = doc.lineAt(l).text;
+      diags.push(new vscode.Diagnostic(
+        new vscode.Range(l, Math.min(c, lineText.length), l, Math.max(c + 1, lineText.length)),
+        message, vscode.DiagnosticSeverity.Error,
+      ));
+    }
+  }
+  compileDiags?.set(uri, diags);
+  output.appendLine(`[${session.connectionName}] COMPILE ✗ ${fileName}（${diags.length} 处错误）`);
+  for (const l of logs) { output.appendLine(`  ${l}`); }
+  vscode.window.showErrorMessage(`SQLAdmin: 编译失败（${diags.length} 处错误，已按行号标红——查看「问题」面板或编辑器红色波浪线）`);
+}
+
 async function pickActiveSession(sessions: SessionManager) {
   const key = vscode.window.activeTextEditor?.document.uri.toString();
   const active = sessions.active(key);
@@ -335,14 +460,19 @@ function isConnectionError(message: string): boolean {
   return /ORA-(0311[0-9]|1254[0-9]|1257[0-9]|12170|28547)|NJS-\d+|connection\s+(terminat|closed|reset)|not\s+connected/i.test(message);
 }
 
-async function runInEditor(sessions: SessionManager, output: vscode.OutputChannel, mode: 'statement' | 'script'): Promise<void> {
+async function runInEditor(sessions: SessionManager, output: vscode.OutputChannel, mode: 'statement' | 'script',
+  windowKinds?: ReadonlyMap<string, WindowKind>, compileDiags?: vscode.DiagnosticCollection): Promise<void> {
   const editor = vscode.window.activeTextEditor;
-  if (!editor) { vscode.window.showInformationMessage('SQLAdmin: 请先打开 SQL 工作台'); return; }
+  if (!editor) { vscode.window.showInformationMessage('SQLAdmin: 请先打开 SQL 窗口/文件'); return; }
   const session = await pickActiveSession(sessions);
   if (!session) { return; }
   const doc = editor.document;
   const text = doc.getText();
   const panelKey = doc.uri.toString();
+  const kind = windowKindForUri(panelKey, windowKinds);
+  if (kind === 'test') { return runTestWindow(editor, session, sessions, output); }
+  if (kind === 'explain') { return runExplainWindow(editor, session, output); }
+  if (kind === 'program') { return runProgramWindow(editor, session, output, compileDiags); }
 
   let statements: { text: string; startOffset: number }[];
   if (mode === 'statement') {

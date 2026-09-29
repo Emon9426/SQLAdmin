@@ -70,6 +70,21 @@
         "category": "SQLAdmin"
       },
       {
+        "command": "sqladmin.newTestWindow",
+        "title": "新建 Test 窗口 (PL/SQL 运行)",
+        "category": "SQLAdmin"
+      },
+      {
+        "command": "sqladmin.newExplainWindow",
+        "title": "新建执行计划窗口",
+        "category": "SQLAdmin"
+      },
+      {
+        "command": "sqladmin.newProgramWindow",
+        "title": "新建程序窗口 (编译 PL/SQL 单元)",
+        "category": "SQLAdmin"
+      },
+      {
         "command": "sqladmin.runStatement",
         "title": "执行当前语句",
         "category": "SQLAdmin"
@@ -251,7 +266,8 @@
           "SQL"
         ],
         "extensions": [
-          ".sql"
+          ".sql", ".prc", ".fnc", ".pkh", ".pkb", ".trg",
+          ".typ", ".tyb", ".tps", ".tpb", ".vw", ".seq", ".spb", ".sps"
         ],
         "configuration": "./language/plsql.language-configuration.json"
       }

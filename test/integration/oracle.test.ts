@@ -211,6 +211,36 @@ const ENABLED = process.env.SQLADMIN_ORA_ENABLED === '1' || process.env.SQLADMIN
     assert.deepStrictEqual(mviews, [], '无 MV 时应为空数组');
   });
 
+  it('ORA-13 执行计划 + 编译错误行号定位（Explain/程序窗口 SQL 链路）', async () => {
+    // 执行计划：EXPLAIN PLAN + DBMS_XPLAN.DISPLAY（两步均须关闭可编辑改写——TABLE()/视图无 ROWID）
+    const e = await driver.execute('EXPLAIN PLAN FOR SELECT * FROM EMPLOYEES WHERE DEPARTMENT_ID = 90', {}, { preferEditable: false });
+    assert.ok(!e.error, e.error);
+    const plan = await driver.execute(
+      "SELECT PLAN_TABLE_OUTPUT FROM TABLE(DBMS_XPLAN.DISPLAY(NULL, NULL, 'TYPICAL'))",
+      {}, { preferEditable: false, maxRows: 1000 },
+    );
+    assert.ok(!plan.error, plan.error);
+    const planText = (plan.rows ?? []).map((r) => String(r[0] ?? '')).join('\n');
+    assert.ok(/SELECT STATEMENT|TABLE ACCESS/.test(planText), `应含执行计划内容：${planText.slice(0, 120)}`);
+
+    // 程序窗口编译失败 → user_errors 提供行号/列号（诊断标红的数据源）
+    const bad = await driver.execute(
+      'CREATE OR REPLACE PROCEDURE BROKEN_PROC AS BEGIN SELECT 1 FROM DUAL; END;',
+      {}, { preferEditable: false },
+    );
+    // 注意：CREATE OR REPLACE 带编译错误在 OCI 层可能不报错（对象创建为 INVALID）——判定必须看 USER_ERRORS
+    const errs = await driver.execute(
+      'SELECT name, type, line, position, SUBSTR(text, 1, 400) FROM user_errors ORDER BY sequence',
+      {}, { preferEditable: false, maxRows: 200 },
+    );
+    assert.ok(!errs.error, errs.error);
+    const broken = (errs.rows ?? []).find((r) => r[0] === 'BROKEN_PROC');
+    assert.ok(broken, `user_errors 应含 BROKEN_PROC：${JSON.stringify(errs.rows)}`);
+    assert.ok(Number(broken![2]) >= 1, '行号有效（诊断定位依据）');
+    assert.ok(String(broken![4]).trim().length > 0, '错误消息非空');
+    await driver.execute('DROP PROCEDURE BROKEN_PROC', {}, {});
+  });
+
   it('ORA-11 错误映射：ORA-00942', async () => {
     const r = await driver.execute('SELECT * FROM NO_SUCH_TABLE', {}, { maxRows: 10 });
     assert.ok(r.error, '应返回错误');
