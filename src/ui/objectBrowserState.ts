@@ -38,8 +38,12 @@ export interface BrowserState {
   schemas: string[];
   typeFilter: 'all' | ObjectType;
   searchText: string;
-  /** 已加载对象：type → refs（按 Schema 缓存后注入） */
+  /** 已加载对象：type → refs（按需加载：展开/搜索时才查库） */
   objects: Partial<Record<ObjectType, DbObjectRef[]>>;
+  /** 已从库中加载过对象的类型（未加载的组显示 ⋯，展开时触发 loadType） */
+  loadedTypes: ObjectType[];
+  /** 活动连接全部会话的未提交更改数（提交/回滚按钮 enable 依据，F3-09） */
+  pendingChanges: number;
 }
 
 export const TYPE_LABELS: Record<string, string> = {
@@ -72,5 +76,5 @@ export function visibleGroups(state: Pick<BrowserState, 'typeFilter' | 'searchTe
 }
 
 export function initialState(): BrowserState {
-  return { connections: [], activeConnectionId: undefined, schemas: [], typeFilter: 'all', searchText: '', objects: {} };
+  return { connections: [], activeConnectionId: undefined, schemas: [], typeFilter: 'all', searchText: '', objects: {}, loadedTypes: [], pendingChanges: 0 };
 }

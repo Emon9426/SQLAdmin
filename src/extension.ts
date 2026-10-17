@@ -16,6 +16,7 @@ import { WindowKind, windowKindForUri, WINDOW_TEMPLATES } from './ui/windowKinds
 import { deriveConnectionName } from './ui/objectBrowserState';
 import { CompletionProvider, SqlFormatProvider } from './providers/sqlProviders';
 import { splitSql, statementAt, extractBinds } from './core/splitter';
+import { splitCommandBuffer, describeTableText } from './core/sqlplus';
 
 export async function activate(context: vscode.ExtensionContext) {
   const output = vscode.window.createOutputChannel('SQLAdmin');
@@ -313,7 +314,7 @@ async function ensureSession(sessions: SessionManager, cfg: ConnectionConfig, tr
   }
 }
 
-/** Test 窗口语义：整块执行 PL/SQL（不切分），:绑定变量 询问值，DBMS_OUTPUT 随结果面板回收 */
+/** Test/Debug 窗口语义：整块执行 PL/SQL（不切分），:绑定变量 询问值，DBMS_OUTPUT 随结果面板回收 */
 async function runTestWindow(editor: vscode.TextEditor, session: SessionInfo, sessions: SessionManager, output: vscode.OutputChannel): Promise<void> {
   const text = editor.document.getText().trim();
   if (!text) { vscode.window.showInformationMessage('SQLAdmin: Test 窗口为空'); return; }
@@ -340,6 +341,59 @@ async function runTestWindow(editor: vscode.TextEditor, session: SessionInfo, se
   const panel = ResultsPanel.forKey(editor.document.uri.toString(), session.id, sessions, async () => undefined);
   panel.setReloadContext(async () => undefined, '');
   await panel.showResults([], logs);
+}
+
+/** Command 窗口语义：SQL*Plus 风格整缓冲执行——DESC/EXEC 命令翻译，其余语句顺序执行，输出进结果面板日志区 */
+async function runCommandWindow(editor: vscode.TextEditor, session: SessionInfo, sessions: SessionManager, output: vscode.OutputChannel): Promise<void> {
+  const text = editor.document.getText();
+  const cmds = splitCommandBuffer(text);
+  if (cmds.length === 0) { vscode.window.showInformationMessage('SQLAdmin: Command 窗口为空（或仅注释）'); return; }
+  const logs: string[] = [];
+  const results: import('./driver/types').QueryResult[] = [];
+  let cancelled = false;
+  for (const c of cmds) {
+    if (cancelled) { break; }
+    if (c.kind === 'describe') {
+      try {
+        const target = (c.owner ? `${c.owner}.` : '') + c.object;
+        const { columns } = await session.driver.describeTable(c.owner ?? session.driver.currentSchema, c.object);
+        logs.push(describeTableText(target, columns));
+      } catch (e: any) {
+        logs.push(`✗ DESC 失败: ${e.message ?? String(e)}`);
+      }
+      continue;
+    }
+    const stmt = c.kind === 'exec' ? `BEGIN\n  ${c.stmt};\nEND;` : c.sql;
+    // 绑定变量（与 SQL/Test 窗口同缓存）
+    const binds = extractBinds(stmt);
+    const values: Record<string, unknown> = {};
+    const cached = bindValueCache.get(session.id) ?? {};
+    for (const b of binds) {
+      const input = await vscode.window.showInputBox({ prompt: `Command 窗口绑定变量 :${b}`, value: String(cached[b] ?? ''), ignoreFocusOut: true });
+      if (input === undefined) { logs.push(`✗ 已取消（:${b} 未赋值）`); cancelled = true; break; }
+      values[b] = input === '' ? null : (isNaN(Number(input)) ? input : Number(input));
+    }
+    if (binds.length > 0 && !cancelled) { bindValueCache.set(session.id, { ...cached, ...values }); }
+    if (cancelled) { break; }
+    const res = await session.driver.execute(stmt, values, { maxRows: fetchRows() });
+    results.push(res);
+    if (res.error) {
+      logs.push(`✗ ${res.error}`);
+      if (isConnectionError(res.error)) {
+        await sessions.handleConnectionError(session.id, res.error);
+        break;
+      }
+    } else if (res.kind === 'SELECT') {
+      logs.push(`✓ ${res.kind} · ${res.rows?.length ?? 0} 行 · ${res.durationMs} ms`);
+    } else {
+      logs.push(`✓ ${res.kind} · ${res.message ?? ''} · ${res.durationMs} ms`);
+    }
+    if (res.dbmsOutput?.length) { logs.push(...res.dbmsOutput.map((l: string) => `DBMS_OUTPUT: ${l}`)); }
+  }
+  output.appendLine(`[${session.connectionName}] COMMAND ${logs.length} 条输出（${editor.document.uri.toString()}）`);
+  const panel = ResultsPanel.forKey(editor.document.uri.toString(), session.id, sessions, async () => undefined);
+  panel.setReloadContext(async () => undefined, '');
+  await panel.showResults(results, logs);
 }
 
 /** 执行计划窗口：EXPLAIN PLAN + DBMS_XPLAN，只读文档并排展示（估算计划） */
@@ -442,7 +496,8 @@ async function runInEditor(sessions: SessionManager, output: vscode.OutputChanne
   const text = doc.getText();
   const panelKey = doc.uri.toString();
   const kind = windowKindForUri(panelKey, windowKinds);
-  if (kind === 'test') { return runTestWindow(editor, session, sessions, output); }
+  if (kind === 'test' || kind === 'debug') { return runTestWindow(editor, session, sessions, output); }
+  if (kind === 'command') { return runCommandWindow(editor, session, sessions, output); }
   if (kind === 'explain') { return runExplainWindow(editor, session, output); }
   if (kind === 'program') { return runProgramWindow(editor, session, output, compileDiags); }
 

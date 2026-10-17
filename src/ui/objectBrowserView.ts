@@ -10,10 +10,11 @@ import { SessionManager, SessionInfo } from '../sessions/sessionManager';
 import { BrowserState, initialState, connectionDetail } from './objectBrowserState';
 import { buildObjectBrowserHtml } from './objectBrowserHtml';
 import { ConnectionForm } from './connectionForm';
+import { WindowKind } from './windowKinds';
 
 export interface ObjectBrowserHosts {
   connect: (cfg: ConnectionConfig) => Promise<SessionInfo | undefined>;
-  newWindow: (kind: 'sql' | 'test' | 'explain' | 'program') => unknown;
+  newWindow: (kind: WindowKind) => unknown;
 }
 
 export class ObjectBrowserView implements vscode.WebviewViewProvider {
@@ -56,7 +57,7 @@ export class ObjectBrowserView implements vscode.WebviewViewProvider {
     void this.view?.webview.postMessage({ kind: 'busy', text });
   }
 
-  private async onMessage(m: { kind: string; connId?: string; schema?: string; window?: string; connectionId?: string; ref?: DbObjectRef }): Promise<void> {
+  private async onMessage(m: { kind: string; connId?: string; schema?: string; window?: string; connectionId?: string; ref?: DbObjectRef; type?: string }): Promise<void> {
     if (m.kind === 'activate' && m.connId) {
       this.state.activeConnectionId = m.connId;
       await this.update();
@@ -91,8 +92,20 @@ export class ObjectBrowserView implements vscode.WebviewViewProvider {
       await this.update(true);
     } else if (m.kind === 'refresh') {
       await this.update(true);
+    } else if (m.kind === 'loadType' && m.type) {
+      await this.loadType(m.type as ObjectType);
+    } else if (m.kind === 'loadAll') {
+      await this.loadAllTypes();
     } else if (m.kind === 'newWindow' && m.window) {
-      await this.hosts.newWindow(m.window as 'sql' | 'test' | 'explain' | 'program');
+      await this.hosts.newWindow(m.window as WindowKind);
+    } else if (m.kind === 'commit') {
+      await vscode.commands.executeCommand('sqladmin.commitTransaction');
+      await this.update();
+    } else if (m.kind === 'rollback') {
+      await vscode.commands.executeCommand('sqladmin.rollbackTransaction');
+      await this.update();
+    } else if (m.kind === 'runStatement') {
+      await vscode.commands.executeCommand('sqladmin.runStatement');
     } else if (m.kind === 'openObject' && m.ref) {
       // 复用现有命令处理（node 形状与原树节点一致）
       const node = { kind: 'object' as const, connectionId: m.connectionId ?? this.state.activeConnectionId ?? '', ref: m.ref };
@@ -115,6 +128,9 @@ export class ObjectBrowserView implements vscode.WebviewViewProvider {
     if (!valid) { state.activeConnectionId = (state.connections.find((c) => c.connected) ?? state.connections[0])?.id; }
     const activeId = state.activeConnectionId;
     const active = state.connections.find((c) => c.id === activeId && c.connected);
+    state.pendingChanges = activeId
+      ? this.sessions.sessionsOfConnection(activeId).reduce((n, s) => n + this.sessions.totalPending(s), 0)
+      : 0;
     if (active) {
       const session = this.sessions.sessionsOfConnection(active.id)[0];
       if (session) {
@@ -126,37 +142,48 @@ export class ObjectBrowserView implements vscode.WebviewViewProvider {
           const browse = this.browseSchema.get(active.id) ?? session.driver.currentSchema;
           this.browseSchema.set(active.id, browse);
           state.schemas = schemas;
-          state.objects = await this.loadObjects(session, active.id, browse, invalidate);
+          // 按需加载（效率）：连接/切 Schema 后不预取对象；仅回填已加载过的类型缓存
+          if (invalidate) {
+            for (const t of OBJECT_TYPES) { this.objectCache.delete(`${active.id}|${browse}|${t}`); }
+          }
+          state.loadedTypes = OBJECT_TYPES.filter((t) => this.objectCache.has(`${active.id}|${browse}|${t}`));
+          state.objects = Object.fromEntries(state.loadedTypes.map((t) => [t, this.objectCache.get(`${active.id}|${browse}|${t}`)!]));
         } catch (e) {
           state.objects = {};
+          state.loadedTypes = [];
           state.schemas = [active.schema || '—'];
         }
       }
     } else {
       state.schemas = [];
       state.objects = {};
+      state.loadedTypes = [];
     }
     if (seq !== this.updateSeq) { return; } // 过期更新丢弃
     this.state = state;
     void this.view?.webview.postMessage({ kind: 'state', state });
   }
 
-  private async loadObjects(session: SessionInfo, connId: string, schema: string, invalidate: boolean): Promise<Partial<Record<ObjectType, DbObjectRef[]>>> {
-    if (invalidate) {
-      for (const t of OBJECT_TYPES) { this.objectCache.delete(`${connId}|${schema}|${t}`); }
-    }
-    const out: Partial<Record<ObjectType, DbObjectRef[]>> = {};
-    await Promise.all(OBJECT_TYPES.map(async (t) => {
-      const key = `${connId}|${schema}|${t}`;
-      let refs: DbObjectRef[] | undefined = this.objectCache.get(key);
-      if (!refs) {
-        try {
-          refs = await session.driver.listObjects(schema, t);
-        } catch { refs = []; }
-        this.objectCache.set(key, refs);
+  /** 按需加载某一类型的对象列表（展开分组/类型过滤时调用；带缓存） */
+  async loadType(type: ObjectType): Promise<void> {
+    const active = this.state.connections.find((c) => c.id === this.state.activeConnectionId && c.connected);
+    if (!active) { return; }
+    const session = this.sessions.sessionsOfConnection(active.id)[0];
+    if (!session) { return; }
+    const schema = this.browseSchema.get(active.id) ?? session.driver.currentSchema;
+    const key = `${active.id}|${schema}|${type}`;
+    if (!this.objectCache.has(key)) {
+      try {
+        this.objectCache.set(key, await session.driver.listObjects(schema, type));
+      } catch {
+        this.objectCache.set(key, []);
       }
-      out[t] = refs;
-    }));
-    return out;
+    }
+    await this.update();
+  }
+
+  /** 加载全部类型（搜索需要全库匹配时触发一次） */
+  async loadAllTypes(): Promise<void> {
+    await Promise.all(OBJECT_TYPES.map((t) => this.loadType(t)));
   }
 }

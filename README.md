@@ -2,7 +2,7 @@
 
 在 VS Code 中完成 Oracle 日常开发：连接数据库、执行 SQL、**结果内直接编辑并提交/回滚**、导出、浏览数据库对象——对标 Oracle SQL Developer 的核心工作流。
 
-![Version](https://img.shields.io/badge/version-0.7.0-blue) ![License](https://img.shields.io/badge/license-Apache--2.0-green) ![VS Code](https://img.shields.io/badge/VS%20Code-1.85%2B-purple)
+![Version](https://img.shields.io/badge/version-0.8.0-blue) ![License](https://img.shields.io/badge/license-Apache--2.0-green) ![VS Code](https://img.shields.io/badge/VS%20Code-1.85%2B-purple)
 
 ## ✨ 功能特性
 
@@ -13,8 +13,8 @@
 | 📊 结果网格 + 编辑 | 双击单元格直接编辑（类型校验）、行增删；**待提交变更集**（预览将执行的 DML）；提交/回滚按钮仅在存在数据变更时可用；连接断开/出错**默认回滚**；JOIN/聚合结果自动只读 |
 | 💾 事务管理 | `Ctrl+Alt+C` 提交 / `Ctrl+Alt+R` 回滚；状态栏事务徽标实时显示未提交更改数 |
 | 📤 导出 | CSV / XLSX / JSON / INSERT 语句 / HTML 报表；支持已加载行或**全量流式重查**导出 |
-| 🪟 四类窗口（PL/SQL Developer 风格） | SQL 窗口（语句/脚本）/ Test 窗口（整块 PL/SQL 运行 + :绑定变量 + DBMS_OUTPUT）/ 执行计划窗口（EXPLAIN PLAN + DBMS_XPLAN）/ 程序窗口（编译 PL/SQL 单元，错误按 USER_ERRORS 行号标红）；识别 .sql 与 .prc/.fnc/.pkh/.pkb/.trg/.typ/.tyb 等文件后缀，打开即可用活动连接执行 |
-| 🗂 对象浏览器 | 连接 → Schema → 表/视图/过程/函数/包/触发器/序列/同义词/类型；表数据一键打开（可编辑）；DDL 只读视图（带 SQL 高亮）；SELECT/INSERT 骨架生成 |
+| 🪟 六类窗口（PL/SQL Developer 风格） | SQL 窗口（语句/脚本）/ Test 窗口（整块 PL/SQL 运行 + :绑定变量 + DBMS_OUTPUT）/ Debug 窗口（调试对象调用，断点/单步属 M4 路线图，当前为运行语义）/ Command 窗口（SQL*Plus 风格：DESC/EXEC 命令 + 整缓冲执行）/ 执行计划窗口（EXPLAIN PLAN + DBMS_XPLAN）/ 程序窗口（编译 PL/SQL 单元，错误按 USER_ERRORS 行号标红）；识别 .sql 与 .prc/.fnc/.pkh/.pkb/.trg/.typ/.tyb 等文件后缀，打开即可用活动连接执行 |
+| 🗂 对象浏览器 | 连接 → Schema → 两级对象树（类型 → 对象），**默认折叠 + 按需加载**（展开某类型才查库，搜索时自动全量加载并过滤）；工具栏：新建窗口下拉 / 执行 / 提交(n)/回滚(n)（仅有未提交更改时可用）/ 断开 / 刷新；表数据一键打开（可编辑）；DDL 只读视图；SELECT/INSERT 骨架生成 |
 | 🧹 格式化 | `Shift+Alt+F` 文档格式化 / `Ctrl+K Ctrl+F` 选区格式化（PL/SQL 方言、缩进/大小写可配） |
 | 🐘 架构预留 | 驱动抽象层（IDbDriver）+ PostgreSQL 注册位（v1.0 实装） |
 
@@ -71,11 +71,11 @@ Shift+Alt+F         格式化 SQL
 ```bash
 npm install
 npm run compile        # 类型检查 + 打包
-npm test               # 94 个单元测试 + 18 个 VS Code 集成测试（真实 Oracle）
+npm test               # 107 个单元测试 + 20 个 VS Code 集成测试（真实 Oracle）
 npm run package:vsix   # 打包 vsix
 ```
 
-集成测试通过 `@vscode/test-electron` 在独立 VS Code 实例中运行，全流程（连接/查询/编辑/提交/回滚/导出/对象浏览/DDL/格式化/四类窗口）跑在**真实 Oracle**（默认 `127.0.0.1:1521/orcl` 的 HR 示例账号，可用 `SQLADMIN_IT_CONN` / `SQLADMIN_IT_USER` / `SQLADMIN_IT_PASSWORD` 覆盖）上；数据库不可达时整套自动跳过，不影响无 Oracle 的机器与 CI。
+集成测试通过 `@vscode/test-electron` 在独立 VS Code 实例中运行，全流程（连接/查询/编辑/提交/回滚/导出/对象浏览/DDL/格式化/六类窗口/.sql 文件执行）跑在**真实 Oracle**（默认 `127.0.0.1:1521/orcl` 的 HR 示例账号，可用 `SQLADMIN_IT_CONN` / `SQLADMIN_IT_USER` / `SQLADMIN_IT_PASSWORD` 覆盖）上；数据库不可达时整套自动跳过，不影响无 Oracle 的机器与 CI。
 
 ### 🗄️ 本地 Oracle 实库测试（可选）
 

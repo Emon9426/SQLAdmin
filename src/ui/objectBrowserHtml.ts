@@ -1,23 +1,29 @@
 /**
  * 对象浏览器 WebviewView HTML 生成（纯函数，零 vscode 依赖）。
- * 布局对齐 PL/SQL Developer：工具栏（刷新 + 四类窗口入口）→ 连接选择 →
- * Schema 下拉 + 类型过滤下拉 + 搜索框 → 类型分组对象树。
+ * 布局对齐 PL/SQL Developer：工具栏（新建窗口六类下拉 + 执行/提交/回滚/断开/刷新）→
+ * 连接选择 → Schema 下拉 + 类型过滤下拉 + 搜索框 → 两级对象树（类型→对象，
+ * 默认折叠、按需加载；登录前为连接列表）。
  * 全部为视图内原生控件（select/input/button），严禁回退到 VS Code QuickPick。
  */
 import { BrowserState, visibleGroups } from './objectBrowserState';
+import { NEW_WINDOW_OPTIONS } from './windowKinds';
 
 export function buildObjectBrowserHtml(state: BrowserState, nonce: string): string {
   const init = JSON.stringify(state).replace(/</g, '\\u003c');
+  const winOptions = NEW_WINDOW_OPTIONS.map((o) => `<option value="${o.kind}">${o.label}</option>`).join('');
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head><meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'">
 <style>
   body { font-family: var(--vscode-font-family); font-size: 12px; color: var(--vscode-foreground); padding: 6px 8px; margin: 0; }
-  .toolbar { display: flex; gap: 2px; margin-bottom: 6px; }
-  .toolbar button { flex: 1; padding: 3px 2px; font-size: 11px; cursor: pointer; border: 1px solid transparent; background: transparent; color: var(--vscode-foreground); }
-  .toolbar button:hover { background: var(--vscode-list-hoverBackground); }
-  .toolbar button .ico { display: block; font-size: 13px; line-height: 1.2; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 2px; margin-bottom: 6px; }
+  .toolbar select#newwin-sel { flex: 1.4; min-width: 90px; }
+  .toolbar button { flex: 1; min-width: 44px; padding: 2px 4px; font-size: 11px; cursor: pointer; border: 1px solid transparent; background: transparent; color: var(--vscode-foreground); }
+  .toolbar button:hover:not(:disabled) { background: var(--vscode-list-hoverBackground); }
+  .toolbar button:disabled { opacity: .4; cursor: default; }
+  .toolbar button.commit { color: var(--vscode-testing-iconPassed, #73c991); }
+  .toolbar button.rollback { color: var(--vscode-testing-iconFailed, #f14c4c); }
   select, input[type=text] {
     font-size: 11px; padding: 2px 4px; font-family: inherit;
     color: var(--vscode-input-foreground); background: var(--vscode-input-background);
@@ -60,11 +66,12 @@ export function buildObjectBrowserHtml(state: BrowserState, nonce: string): stri
 </style></head>
 <body>
 <div class="toolbar">
-  <button id="tb-refresh" title="刷新对象列表"><span class="ico">⟳</span>刷新</button>
-  <button id="tb-sql" title="新建 SQL 窗口（Ctrl+Enter 执行语句）"><span class="ico">▤</span>SQL</button>
-  <button id="tb-test" title="新建 Test 窗口（运行 PL/SQL 块 + 绑定变量）"><span class="ico">▷</span>Test</button>
-  <button id="tb-explain" title="新建执行计划窗口（EXPLAIN PLAN）"><span class="ico">≣</span>计划</button>
-  <button id="tb-program" title="新建程序窗口（编译 PL/SQL 单元，错误标红）"><span class="ico">✎</span>程序</button>
+  <select id="newwin-sel" title="新建窗口（PL/SQL Developer 六类）"><option value="">新建窗口…</option>${winOptions}</select>
+  <button id="tb-run" title="执行当前语句/缓冲（Ctrl+Enter，作用于聚焦的 SQL 窗口或 .sql 文件）">执行</button>
+  <button id="tb-commit" class="commit" title="提交活动连接的未提交更改（Ctrl+Alt+C）">提交</button>
+  <button id="tb-rollback" class="rollback" title="回滚活动连接的未提交更改（Ctrl+Alt+R）">回滚</button>
+  <button id="tb-disconnect" title="断开活动连接（未提交更改默认回滚）">断开</button>
+  <button id="tb-refresh" title="刷新（对象列表与 Schema）">⟳</button>
 </div>
 <div class="connrow">
   <select id="conn-sel" title="连接（选择未连接的连接将登录）"></select>
@@ -84,7 +91,13 @@ export function buildObjectBrowserHtml(state: BrowserState, nonce: string): stri
 const vscode = acquireVsCodeApi();
 const S = ${init};
 const expanded = new Set();
-let firstRender = true;
+const LABELS = {
+  TABLE: 'Tables', VIEW: 'Views', 'MATERIALIZED VIEW': 'Materialized views', SEQUENCE: 'Sequences',
+  PROCEDURE: 'Procedures', FUNCTION: 'Functions', PACKAGE: 'Packages', 'PACKAGE BODY': 'Package bodies',
+  TRIGGER: 'Triggers', SYNONYM: 'Synonyms', TYPE: 'Types', 'TYPE BODY': 'Type bodies',
+  INDEX: 'Indexes', JOB: 'Jobs', 'DB LINK': 'DB links',
+};
+const TYPES = ['FUNCTION','PROCEDURE','PACKAGE','PACKAGE BODY','TYPE','TYPE BODY','TRIGGER','TABLE','INDEX','VIEW','MATERIALIZED VIEW','SEQUENCE','SYNONYM'];
 
 function el(tag, attrs, text) {
   const n = document.createElement(tag);
@@ -92,7 +105,18 @@ function el(tag, attrs, text) {
   if (text !== undefined) { n.textContent = text; }
   return n;
 }
+function isLoaded(t) { return (S.loadedTypes || []).indexOf(t) >= 0; }
 function render() {
+  // 工具栏按钮状态（提交/回滚仅在有未提交更改时可用，F3-09；执行/断开需已连接）
+  const activeConn = S.connections.find((c) => c.id === S.activeConnectionId && c.connected);
+  const commit = document.getElementById('tb-commit');
+  const rollback = document.getElementById('tb-rollback');
+  commit.textContent = S.pendingChanges > 0 ? '提交(' + S.pendingChanges + ')' : '提交';
+  rollback.textContent = S.pendingChanges > 0 ? '回滚(' + S.pendingChanges + ')' : '回滚';
+  commit.disabled = rollback.disabled = !(activeConn && S.pendingChanges > 0);
+  document.getElementById('tb-run').disabled = !activeConn;
+  document.getElementById('tb-disconnect').disabled = !activeConn;
+
   const connSel = document.getElementById('conn-sel');
   connSel.innerHTML = '';
   if (S.connections.length === 0) {
@@ -136,18 +160,29 @@ function render() {
   const note = document.getElementById('note');
   tree.innerHTML = ''; note.textContent = '';
   if (!active) { renderConnList(); return; } // 登录前：连接列表（信息 + 行内 连接/编辑/删除）
-  if (firstRender) { for (const g of visible(S)) { if (g.objects.length) expanded.add(g.type); } firstRender = false; }
+  // 登录后：两级对象树（类型 → 对象），默认折叠、按需加载（展开未加载类型时触发 loadType）
+  const stext = (S.searchText || '').trim().toLowerCase();
   const groups = visible(S);
-  if (groups.length === 0) { note.textContent = S.searchText ? '无匹配对象' : '（无对象，点「刷新」加载）'; return; }
+  if (groups.length === 0) { note.textContent = S.searchText ? '无匹配对象' : '（无对象）'; return; }
   for (const g of groups) {
+    // 搜索态：命中的组自动展开（输入即见结果）；否则按用户手动展开
+    const open = expanded.has(g.type) || (!!stext && g.objects.length > 0);
     const gd = el('div', { class: 'group' });
     const head = el('div', { class: 'ghead' });
-    head.appendChild(el('span', { class: 'caret' }, expanded.has(g.type) ? '▾' : '▸'));
-    head.appendChild(el('span', {}, g.label));
-    head.appendChild(el('span', { class: 'cnt' }, String(g.objects.length)));
-    head.addEventListener('click', () => { expanded.has(g.type) ? expanded.delete(g.type) : expanded.add(g.type); render(); });
+    head.appendChild(el('span', { class: 'caret' }, open ? '▾' : '▸'));
+    head.appendChild(el('span', {}, LABELS[g.type] || g.type));
+    head.appendChild(el('span', { class: 'cnt' }, isLoaded(g.type) ? String(g.objects.length) : '⋯'));
+    head.addEventListener('click', () => {
+      if (expanded.has(g.type)) {
+        expanded.delete(g.type);
+      } else {
+        expanded.add(g.type);
+        if (!isLoaded(g.type)) { vscode.postMessage({ kind: 'loadType', type: g.type }); } // 按需加载
+      }
+      render();
+    });
     gd.appendChild(head);
-    if (expanded.has(g.type)) {
+    if (open && isLoaded(g.type)) {
       for (const o of g.objects) {
         const row = el('div', { class: 'obj', title: o.schema + '.' + o.name + ' (' + o.type + ')\\n点击：' + (o.type === 'TABLE' ? '查看表数据' : '查看 DDL') });
         row.appendChild(el('span', { class: 'nm' }, o.name));
@@ -194,7 +229,6 @@ function renderConnList() {
 }
 function visible(S) {
   const text = (S.searchText || '').trim().toLowerCase();
-  const TYPES = ['FUNCTION','PROCEDURE','PACKAGE','PACKAGE BODY','TYPE','TYPE BODY','TRIGGER','TABLE','INDEX','VIEW','MATERIALIZED VIEW','SEQUENCE','SYNONYM'];
   const types = S.typeFilter === 'all' ? TYPES : [S.typeFilter];
   const out = [];
   for (const t of types) {
@@ -205,9 +239,16 @@ function visible(S) {
   return out;
 }
 document.getElementById('tb-refresh').addEventListener('click', () => vscode.postMessage({ kind: 'refresh' }));
-for (const [id, w] of [['tb-sql', 'sql'], ['tb-test', 'test'], ['tb-explain', 'explain'], ['tb-program', 'program']]) {
-  document.getElementById(id).addEventListener('click', () => vscode.postMessage({ kind: 'newWindow', window: w }));
-}
+document.getElementById('newwin-sel').addEventListener('change', (e) => {
+  const v = e.target.value;
+  if (v) { vscode.postMessage({ kind: 'newWindow', window: v }); e.target.value = ''; }
+});
+document.getElementById('tb-run').addEventListener('click', () => vscode.postMessage({ kind: 'runStatement' }));
+document.getElementById('tb-commit').addEventListener('click', () => vscode.postMessage({ kind: 'commit' }));
+document.getElementById('tb-rollback').addEventListener('click', () => vscode.postMessage({ kind: 'rollback' }));
+document.getElementById('tb-disconnect').addEventListener('click', () => {
+  if (S.activeConnectionId) { vscode.postMessage({ kind: 'disconnect', connId: S.activeConnectionId }); }
+});
 document.getElementById('conn-sel').addEventListener('change', (e) => vscode.postMessage({ kind: 'activate', connId: e.target.value }));
 document.getElementById('conn-btn').addEventListener('click', () => {
   const c = S.connections.find((x) => x.id === document.getElementById('conn-sel').value);
@@ -220,13 +261,23 @@ document.getElementById('conn-edit').addEventListener('click', () => {
 });
 document.getElementById('conn-new').addEventListener('click', () => vscode.postMessage({ kind: 'newConnection' }));
 document.getElementById('schema-sel').addEventListener('change', (e) => vscode.postMessage({ kind: 'setSchema', schema: e.target.value }));
-document.getElementById('type-sel').addEventListener('change', (e) => { S.typeFilter = e.target.value; render(); });
-document.getElementById('search').addEventListener('input', (e) => { S.searchText = e.target.value; render(); });
+document.getElementById('type-sel').addEventListener('change', (e) => {
+  S.typeFilter = e.target.value;
+  if (S.typeFilter !== 'all' && !isLoaded(S.typeFilter)) { vscode.postMessage({ kind: 'loadType', type: S.typeFilter }); }
+  render();
+});
+document.getElementById('search').addEventListener('input', (e) => {
+  S.searchText = e.target.value;
+  // 搜索需要全库匹配：尚有未加载类型时触发一次全量加载（loadAll 幂等，已加载类型走缓存）
+  if (S.searchText.trim() && (S.loadedTypes || []).length < TYPES.length) {
+    vscode.postMessage({ kind: 'loadAll' });
+  }
+  render();
+});
 window.addEventListener('message', (e) => {
   const m = e.data;
   if (m.kind === 'state') {
     Object.assign(S, m.state);
-    firstRender = true;
     render();
   } else if (m.kind === 'busy') {
     document.getElementById('note').textContent = m.text || '加载中…';

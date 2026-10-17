@@ -50,6 +50,8 @@ const state = (): BrowserState => ({
   schemas: ['HR', 'SH', 'SYS'],
   typeFilter: 'all',
   searchText: '',
+  loadedTypes: ['TABLE', 'FUNCTION'],
+  pendingChanges: 0,
   objects: {
     TABLE: [
       { schema: 'HR', type: 'TABLE', name: 'EMPLOYEES' },
@@ -60,12 +62,14 @@ const state = (): BrowserState => ({
 });
 
 describe('objectBrowser（jsdom 实执行）', () => {
-  it('加载零脚本错误；连接/Schema/类型下拉与搜索框齐备（原生控件而非 QuickPick）', () => {
+  it('加载零脚本错误；工具栏/连接/Schema/类型下拉与搜索框齐备（原生控件而非 QuickPick）', () => {
     const f = loadView(state());
     assert.deepStrictEqual(f.errors, [], f.errors.join('\n'));
-    for (const id of ['conn-sel', 'schema-sel', 'type-sel', 'search', 'tb-refresh', 'tb-sql', 'tb-test', 'tb-explain', 'tb-program']) {
+    for (const id of ['newwin-sel', 'tb-run', 'tb-commit', 'tb-rollback', 'tb-disconnect', 'tb-refresh', 'conn-sel', 'schema-sel', 'type-sel', 'search']) {
       assert.ok(f.doc.getElementById(id), `控件缺失 #${id}`);
     }
+    const wins = f.doc.getElementById('newwin-sel')!;
+    assert.strictEqual(wins.options.length, 7, '占位项 + 六类窗口');
     const conn = f.doc.getElementById('conn-sel')!;
     assert.strictEqual(conn.options.length, 2);
     assert.strictEqual(conn.value, 'c1');
@@ -75,30 +79,72 @@ describe('objectBrowser（jsdom 实执行）', () => {
     assert.strictEqual(f.doc.getElementById('type-sel')!.options.item(0).value, 'all');
   });
 
-  it('正向：分组树渲染对象；点击对象发 openObject；工具栏发 newWindow', () => {
+  it('正向：默认全折叠（懒加载）；展开已加载类型渲染对象，点击对象发 openObject', () => {
     const f = loadView(state());
+    assert.strictEqual(f.doc.querySelectorAll('.obj').length, 0, '默认不自动展开任何分组（按需加载）');
+    const heads = f.doc.querySelectorAll('.ghead');
+    assert.strictEqual(heads.length, 13, 'all 模式显示全部 13 个类型分组骨架');
+    assert.ok(heads[0].textContent.includes('Functions'), '分组用友好标签');
+    assert.ok(heads[0].textContent.includes('1'), '已加载类型显示对象数');
+    heads[0].click(); // FUNCTION（已加载）→ 展开
     const rows = f.doc.querySelectorAll('.obj');
-    assert.strictEqual(rows.length, 3, '默认展开非空组：GET_SALARY/EMPLOYEES/DEPARTMENTS（代码对象在前）');
-    // 点击表（分组顺序 FUNCTION 在前，TABLE 行为第 2 个）→ openObject
-    rows[1].click();
+    assert.strictEqual(rows.length, 1, '展开已加载类型后渲染对象');
+    rows[0].click();
     const open = (f.win.__posted ?? []).find((m) => m.kind === 'openObject');
     assert.ok(open, '应发 openObject');
-    assert.strictEqual(JSON.stringify((open as { ref: unknown }).ref), JSON.stringify({ schema: 'HR', type: 'TABLE', name: 'EMPLOYEES' }), '跨 realm 用 JSON 比较');
-    // 四窗口入口
-    f.doc.getElementById('tb-sql')!.click();
-    f.doc.getElementById('tb-program')!.click();
-    const kinds = (f.win.__posted ?? []).filter((m) => m.kind === 'newWindow').map((m) => (m as { window: string }).window);
-    assert.strictEqual(JSON.stringify(kinds), JSON.stringify(['sql', 'program']), '跨 realm 用 JSON 比较');
+    assert.strictEqual(JSON.stringify((open as { ref: unknown }).ref), JSON.stringify({ schema: 'HR', type: 'FUNCTION', name: 'GET_SALARY' }), '跨 realm 用 JSON 比较');
   });
 
-  it('正向：搜索框客户端过滤 + 类型下拉切换', () => {
+  it('正向：展开未加载类型 → 发 loadType 按需加载；未加载组计数显示 ⋯', () => {
+    const f = loadView(state());
+    const heads = f.doc.querySelectorAll('.ghead');
+    const proc = heads[1]; // PROCEDURE 未加载（fixture 仅 TABLE/FUNCTION）
+    assert.ok(proc.textContent.includes('⋯'), '未加载类型计数为 ⋯');
+    proc.click();
+    const msg = (f.win.__posted ?? []).find((m) => m.kind === 'loadType');
+    assert.ok(msg, '展开未加载类型应发 loadType');
+    assert.strictEqual((msg as { type: string }).type, 'PROCEDURE');
+  });
+
+  it('正向：搜索触发一次 loadAll 且命中组自动展开过滤', () => {
     const f = loadView(state());
     const search = f.doc.getElementById('search')!;
     search.value = 'depart';
     search.dispatchEvent(new f.win.Event('input'));
-    // jsdom 中 dispatchEvent 触发 input 监听 → 重新渲染
-    const rows = f.doc.querySelectorAll('.obj');
-    assert.strictEqual(rows.length, 1, '搜索 depart 仅命中 DEPARTMENTS');
+    assert.ok((f.win.__posted ?? []).some((m) => m.kind === 'loadAll'), '未全加载时搜索应触发 loadAll');
+    assert.strictEqual(f.doc.querySelectorAll('.obj').length, 1, '搜索 depart 仅命中 DEPARTMENTS 且自动展开');
+    assert.ok((f.win.__posted ?? []).every((m) => m.kind !== 'loadType'), '搜索走 loadAll 而非逐类型');
+  });
+
+  it('正向：工具栏 新建窗口下拉/执行/断开 消息契约（选择后复位占位项）', () => {
+    const f = loadView(state());
+    const sel = f.doc.getElementById('newwin-sel')!;
+    sel.value = 'command';
+    sel.dispatchEvent(new f.win.Event('change'));
+    f.doc.getElementById('tb-run')!.click();
+    f.doc.getElementById('tb-disconnect')!.click();
+    const kinds = (f.win.__posted ?? []).map((m) => ({ kind: m.kind, window: m.window, connId: m.connId }));
+    assert.strictEqual(JSON.stringify(kinds), JSON.stringify([
+      { kind: 'newWindow', window: 'command', connId: undefined },
+      { kind: 'runStatement', window: undefined, connId: undefined },
+      { kind: 'disconnect', window: undefined, connId: 'c1' },
+    ]), '跨 realm 用 JSON 比较');
+    assert.strictEqual(f.doc.getElementById('newwin-sel')!.value, '', '创建窗口后选择复位');
+  });
+
+  it('提交/回滚按钮：无未提交更改禁用；有更改显示数量并点击发消息（F3-09）', () => {
+    const f0 = loadView(state());
+    assert.strictEqual(f0.doc.getElementById('tb-commit')!.disabled, true, 'pending=0 时提交禁用');
+    assert.strictEqual(f0.doc.getElementById('tb-rollback')!.disabled, true);
+    const st = state(); st.pendingChanges = 2;
+    const f = loadView(st);
+    assert.strictEqual(f.doc.getElementById('tb-commit')!.textContent, '提交(2)');
+    assert.strictEqual(f.doc.getElementById('tb-rollback')!.textContent, '回滚(2)');
+    assert.strictEqual(f.doc.getElementById('tb-rollback')!.disabled, false);
+    f.doc.getElementById('tb-commit')!.click();
+    f.doc.getElementById('tb-rollback')!.click();
+    const kinds = (f.win.__posted ?? []).filter((m) => m.kind === 'commit' || m.kind === 'rollback').map((m) => m.kind);
+    assert.strictEqual(JSON.stringify(kinds), JSON.stringify(['commit', 'rollback']));
   });
 
   it('正向：Schema/类型下拉 change 发消息或本地过滤', () => {

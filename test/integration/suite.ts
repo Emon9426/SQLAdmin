@@ -328,6 +328,20 @@ describe('SQLAdmin 集成（真实 Oracle 实机）', function () {
     await vscode.commands.executeCommand('sqladmin.runStatement');
     assert.ok(s0.driver.isConnected(), 'Test 窗口执行整块 PL/SQL 后会话仍连接');
 
+    // Debug 窗口：M4 前为「运行」语义（与 Test 同链路，模板不同）
+    const debugDoc = await api.openTypedWindowWith('debug', s0);
+    assert.strictEqual(api.windowKinds.get(debugDoc.uri.toString()), 'debug', 'Debug 窗口类型已注册');
+    assert.ok(debugDoc.getText().includes('调试'), 'Debug 模板内容');
+    await vscode.commands.executeCommand('sqladmin.runStatement');
+    assert.ok(s0.driver.isConnected(), 'Debug 窗口运行后仍连接');
+
+    // Command 窗口：SQL*Plus 风格整缓冲（模板含 DESC EMPLOYEES → describeTable 真实执行）
+    const cmdDoc = await api.openTypedWindowWith('command', s0);
+    assert.strictEqual(api.windowKinds.get(cmdDoc.uri.toString()), 'command', 'Command 窗口类型已注册');
+    assert.ok(cmdDoc.getText().includes('DESC'), 'Command 模板应演示 SQL*Plus 命令');
+    await vscode.commands.executeCommand('sqladmin.runStatement');
+    assert.ok(s0.driver.isConnected(), 'Command 窗口执行 DESC 后会话仍连接');
+
     // 执行计划窗口：真实 EXPLAIN PLAN + DBMS_XPLAN（输出为只读文档，不崩溃）
     const planDoc = await api.openTypedWindowWith('explain', s0);
     assert.strictEqual(api.windowKinds.get(planDoc.uri.toString()), 'explain');
@@ -372,6 +386,52 @@ describe('SQLAdmin 集成（真实 Oracle 实机）', function () {
       resolveConnectString(newConnectionConfig({ mode: 'tns', tnsAlias: 'NO_SUCH_ALIAS', tnsFile: '' })),
       /ORA-12154/,
     );
+  });
+
+  it('TC-18 .sql 磁盘文件经活动连接执行（打开即用，DDL 落库实证）', async () => {
+    const s = api.sessions.all()[0];
+    assert.ok(s, '前置：TC-01 已建立会话（活动连接）');
+    const file = path.join(os.tmpdir(), `sqladmin-it-${Date.now()}.sql`);
+    fs.writeFileSync(file, `-- 集成测试：磁盘 .sql 文件应能用活动连接执行\nCREATE TABLE IT_SQLFILE_T (id NUMBER(3), note VARCHAR2(20))\n`, 'utf8');
+    try {
+      const doc = await vscode.workspace.openTextDocument(file);
+      const editor = await vscode.window.showTextDocument(doc, { preview: false });
+      assert.strictEqual(doc.languageId, 'sqladmin-sql', '.sql 应映射到 SQLAdmin SQL 语言（高亮/快捷键随附）');
+      // 光标在第 1 行注释处 → statementAt 应取到其后的 CREATE 语句，用活动连接执行
+      assert.strictEqual(editor.selection.active.line, 0);
+      await vscode.commands.executeCommand('sqladmin.runStatement');
+      // 实证：DDL 确实通过活动连接落库
+      const q = await s.driver.execute(
+        `SELECT COUNT(*) FROM user_tables WHERE table_name = 'IT_SQLFILE_T'`, {}, { preferEditable: false },
+      );
+      assert.strictEqual(Number(q.rows![0][0]), 1, 'CREATE TABLE 应已在活动连接的 Schema 落库');
+      await s.driver.execute('DROP TABLE IT_SQLFILE_T', {}, { preferEditable: false });
+      await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+    } finally {
+      try { fs.unlinkSync(file); } catch { /* 已删 */ }
+    }
+  });
+
+  it('TC-19 对象浏览器按需加载：连接后不预取对象，loadType/loadAll 后回填', async () => {
+    api.objectBrowser.refresh();
+    await new Promise((r) => setTimeout(r, 400));
+    let st = api.objectBrowser.currentState();
+    assert.deepStrictEqual(st.loadedTypes, [], '连接/刷新后不预取任何类型（懒加载）');
+    assert.deepStrictEqual(st.objects, {});
+    // 单类型按需加载
+    await api.objectBrowser.loadType('TABLE');
+    st = api.objectBrowser.currentState();
+    assert.ok(st.loadedTypes.includes('TABLE'), 'loadType 后类型进入已加载集合');
+    assert.ok((st.objects.TABLE ?? []).some((o: { name: string }) => o.name === 'EMPLOYEES'), 'TABLE 对象已回填');
+    assert.ok(!st.loadedTypes.includes('VIEW'), '其他类型仍未加载');
+    // 全量加载（搜索路径）
+    await api.objectBrowser.loadAllTypes();
+    st = api.objectBrowser.currentState();
+    assert.strictEqual(st.loadedTypes.length, 13, 'loadAll 后全部 13 类型就绪');
+    assert.ok((st.objects.VIEW ?? []).some((o: { name: string }) => o.name === 'EMP_DETAILS_VIEW'), '视图已加载');
+    assert.ok((st.objects.PROCEDURE ?? []).length > 0, '过程已加载');
+    // 未提交更改计数进入状态（提交/回滚按钮依据）
+    assert.strictEqual(typeof st.pendingChanges, 'number');
   });
 
   after(async () => {

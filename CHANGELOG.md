@@ -2,6 +2,23 @@
 
 所有显著变更记录于此。格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循 [Semantic Versioning](https://semver.org/spec/v2.0.0.html)。
 
+## [0.8.0] - 2026-10-17
+
+### 新增
+
+- **侧栏工具栏改版（PL/SQL Developer 风格）**：新建窗口下拉（SQL / Test / Debug / Command / 执行计划 / 程序六类）＋ 执行（作用于聚焦的 SQL 窗口或 .sql 文件）＋ 提交/回滚（显示未提交数、无更改时禁用，F3-09）＋ 断开 ＋ 刷新
+- **Debug 窗口**：调试对象调用的运行语义（:绑定变量 + DBMS_OUTPUT；断点/单步属 M4 路线图）
+- **Command 窗口（SQL*Plus 风格）**：`DESC[RIBE]`、`EXEC[UTE]` 命令翻译 + 整缓冲顺序执行，输出进结果面板日志区（core/sqlplus 纯函数解析）
+
+### 变更
+
+- **对象树两级懒加载**：登录后默认全部折叠、不预取对象（此前连接即并发查全部 13 类）；展开某类型才查库（loadType），搜索时自动全量加载（loadAll）并即时过滤、命中组自动展开；未加载分组计数显示 ⋯
+- `.sql` 文件语言映射为 SQLAdmin SQL（高亮/快捷键随附），打开后经活动连接直接执行（TC-18 DDL 落库实证）
+
+### 测试
+
+- 单测 107（sqlplus 命令解析、懒加载树/工具栏 jsdom 实执行、六类窗口模板）+ 集成 20（TC-16 增 Debug/Command 实机执行、TC-18 .sql 文件、TC-19 懒加载）全绿
+
 ## [0.7.0] - 2026-10-17
 
 ### 新增
