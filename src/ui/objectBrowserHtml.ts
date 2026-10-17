@@ -31,6 +31,21 @@ export function buildObjectBrowserHtml(state: BrowserState, nonce: string): stri
   .connrow { display: flex; gap: 4px; margin-bottom: 6px; }
   .connrow select { flex: 1; min-width: 0; }
   .connrow button { padding: 2px 8px; font-size: 11px; cursor: pointer; border: 1px solid var(--vscode-panel-border); background: transparent; color: var(--vscode-foreground); }
+  .connrow button#conn-edit, .connrow button#conn-new { padding: 2px 6px; }
+  /* 登录前连接列表：PL/SQL Developer 未登录会话列表风格（平铺行 + 状态点 + 行内动作） */
+  .conn-list-bar { margin-bottom: 6px; }
+  .conn-list-bar button { width: 100%; padding: 3px; font-size: 11px; cursor: pointer; background: transparent; color: var(--vscode-foreground); border: 1px dashed var(--vscode-panel-border); }
+  .conn-list-bar button:hover { border-color: var(--vscode-focusBorder); }
+  .conn-item { display: flex; align-items: center; gap: 6px; padding: 4px 2px; cursor: pointer; border-radius: 2px; }
+  .conn-item:hover { background: var(--vscode-list-hoverBackground); }
+  .conn-item.act { background: var(--vscode-list-inactiveSelectionBackground, rgba(128,128,128,.14)); }
+  .conn-item .dot { font-size: 10px; color: var(--vscode-descriptionForeground); }
+  .conn-item .dot.on { color: var(--vscode-testing-iconPassed, #73c991); }
+  .conn-item .cmain { flex: 1; min-width: 0; }
+  .conn-item .cname { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .conn-item .cdetail { font-size: 10px; color: var(--vscode-descriptionForeground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .conn-item .cacts { display: inline-flex; gap: 2px; }
+  .conn-item .cacts button { padding: 1px 5px; font-size: 10px; cursor: pointer; border: 1px solid var(--vscode-panel-border); background: transparent; color: var(--vscode-foreground); }
   .group { margin-bottom: 1px; }
   .group > .ghead { display: flex; align-items: center; gap: 4px; padding: 2px 4px; cursor: pointer; border-radius: 2px; }
   .group > .ghead:hover { background: var(--vscode-list-hoverBackground); }
@@ -54,6 +69,8 @@ export function buildObjectBrowserHtml(state: BrowserState, nonce: string): stri
 <div class="connrow">
   <select id="conn-sel" title="连接（选择未连接的连接将登录）"></select>
   <button id="conn-btn" title="连接 / 断开当前连接">连接</button>
+  <button id="conn-edit" title="在主页面编辑当前连接">✎</button>
+  <button id="conn-new" title="新建连接（主页面表单）">＋</button>
 </div>
 <div class="filters">
   <select id="schema-sel" title="浏览 Schema（仅影响浏览，不改会话）"></select>
@@ -118,8 +135,7 @@ function render() {
   const tree = document.getElementById('tree');
   const note = document.getElementById('note');
   tree.innerHTML = ''; note.textContent = '';
-  if (!connSel.value) { note.textContent = '尚未保存连接——命令面板执行「SQLAdmin: 新建连接」'; return; }
-  if (!active) { note.textContent = '未连接（点击右上「连接」登录后浏览对象）'; return; }
+  if (!active) { renderConnList(); return; } // 登录前：连接列表（信息 + 行内 连接/编辑/删除）
   if (firstRender) { for (const g of visible(S)) { if (g.objects.length) expanded.add(g.type); } firstRender = false; }
   const groups = visible(S);
   if (groups.length === 0) { note.textContent = S.searchText ? '无匹配对象' : '（无对象，点「刷新」加载）'; return; }
@@ -143,6 +159,39 @@ function render() {
     tree.appendChild(gd);
   }
 }
+/** 登录前：全部已保存连接的平铺列表（PL/SQL Developer 未登录会话列表风格） */
+function renderConnList() {
+  const tree = document.getElementById('tree');
+  const note = document.getElementById('note');
+  const list = el('div', { class: 'conn-list' });
+  const bar = el('div', { class: 'conn-list-bar' });
+  const nb = el('button', { id: 'btn-newconn', title: '新建连接（主页面表单）' }, '＋ 新建连接');
+  nb.addEventListener('click', () => vscode.postMessage({ kind: 'newConnection' }));
+  bar.appendChild(nb);
+  list.appendChild(bar);
+  if (!S.connections.length) { note.textContent = '尚未保存连接——点击「＋ 新建连接」创建'; }
+  for (const c of S.connections) {
+    const item = el('div', { class: 'conn-item' + (c.id === S.activeConnectionId ? ' act' : ''), title: '点击登录：' + c.name });
+    item.appendChild(el('span', { class: 'dot ' + (c.connected ? 'on' : 'off') }, c.connected ? '●' : '○'));
+    const main = el('div', { class: 'cmain' });
+    main.appendChild(el('div', { class: 'cname' }, c.name + (c.readOnly ? ' 🔒' : '')));
+    main.appendChild(el('div', { class: 'cdetail' }, (c.detail || '') + ' · ' + c.type));
+    const acts = el('span', { class: 'cacts' });
+    const mk = (label, title, kind) => {
+      const b = el('button', { class: 'ca', title: title }, label);
+      b.addEventListener('click', (ev) => { ev.stopPropagation(); vscode.postMessage({ kind: kind, connId: c.id }); });
+      return b;
+    };
+    acts.appendChild(mk(c.connected ? '断开' : '连接', c.connected ? '断开该连接' : '登录该连接', c.connected ? 'disconnect' : 'connect'));
+    acts.appendChild(mk('编辑', '在主页面编辑连接', 'editConnection'));
+    acts.appendChild(mk('删除', '删除连接（确认后生效）', 'removeConnection'));
+    item.appendChild(main);
+    item.appendChild(acts);
+    item.addEventListener('click', () => { if (!c.connected) { vscode.postMessage({ kind: 'connect', connId: c.id }); } });
+    list.appendChild(item);
+  }
+  tree.appendChild(list);
+}
 function visible(S) {
   const text = (S.searchText || '').trim().toLowerCase();
   const TYPES = ['FUNCTION','PROCEDURE','PACKAGE','PACKAGE BODY','TYPE','TYPE BODY','TRIGGER','TABLE','INDEX','VIEW','MATERIALIZED VIEW','SEQUENCE','SYNONYM'];
@@ -165,6 +214,11 @@ document.getElementById('conn-btn').addEventListener('click', () => {
   if (!c) { return; }
   vscode.postMessage(c.connected ? { kind: 'disconnect', connId: c.id } : { kind: 'connect', connId: c.id });
 });
+document.getElementById('conn-edit').addEventListener('click', () => {
+  const id = document.getElementById('conn-sel').value;
+  if (id) { vscode.postMessage({ kind: 'editConnection', connId: id }); }
+});
+document.getElementById('conn-new').addEventListener('click', () => vscode.postMessage({ kind: 'newConnection' }));
 document.getElementById('schema-sel').addEventListener('change', (e) => vscode.postMessage({ kind: 'setSchema', schema: e.target.value }));
 document.getElementById('type-sel').addEventListener('change', (e) => { S.typeFilter = e.target.value; render(); });
 document.getElementById('search').addEventListener('input', (e) => { S.searchText = e.target.value; render(); });

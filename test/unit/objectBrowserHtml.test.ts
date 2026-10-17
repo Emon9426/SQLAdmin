@@ -1,7 +1,7 @@
 /**
  * 对象浏览器 WebviewView 行为测试（jsdom 真实执行客户端脚本）。
- * 验证：工具栏四窗口入口、原生下拉/搜索框（无 QuickPick）、分组树渲染与交互、
- * 点击对象发 openObject 消息。任何整页脚本早死都会在此暴露（强制测试规则）。
+ * 验证：工具栏四窗口入口、原生下拉/搜索框（无 QuickPick）、登录前连接列表（信息+行内
+ * 连接/编辑/删除）、分组树渲染与交互、点击对象发 openObject 消息。任何整页脚本早死都会在此暴露（强制测试规则）。
  */
 import * as assert from 'assert';
 import { buildObjectBrowserHtml } from '../../src/ui/objectBrowserHtml';
@@ -43,8 +43,8 @@ function loadView(state: BrowserState): { doc: Jsdoc2; win: Win; errors: string[
 
 const state = (): BrowserState => ({
   connections: [
-    { id: 'c1', name: '本地 Oracle', type: 'oracle', connected: true, schema: 'HR' },
-    { id: 'c2', name: '远程 Oracle', type: 'oracle', connected: false, schema: '' },
+    { id: 'c1', name: '本地 Oracle', type: 'oracle', connected: true, schema: 'HR', detail: 'HR@orcl', readOnly: false },
+    { id: 'c2', name: '远程 Oracle', type: 'oracle', connected: false, schema: '', detail: 'SYS@db01:1521', readOnly: true },
   ],
   activeConnectionId: 'c1',
   schemas: ['HR', 'SH', 'SYS'],
@@ -111,7 +111,60 @@ describe('objectBrowser（jsdom 实执行）', () => {
     assert.strictEqual((set as { schema: string }).schema, 'SH');
   });
 
-  it('反向：未连接状态显示引导且控件禁用，不崩溃', () => {
+  it('登录前：左侧渲染全部连接列表（名称+用户@目标+类型），行内 连接/编辑/删除 发对应消息', () => {
+    const st = state();
+    st.connections = st.connections.map((c) => ({ ...c, connected: false }));
+    st.activeConnectionId = 'c1';
+    st.objects = {}; st.schemas = [];
+    const f = loadView(st);
+    assert.strictEqual(f.errors.length, 0, f.errors.join('\n'));
+    assert.strictEqual(f.doc.getElementById('schema-sel')!.disabled, true);
+    const items = f.doc.querySelectorAll('.conn-item');
+    assert.strictEqual(items.length, 2, '全部已保存连接都应列出');
+    assert.ok(items[0].textContent.includes('本地 Oracle'), '列表项应含连接名');
+    assert.ok(items[0].textContent.includes('HR@orcl'), '列表项应含用户@目标详情');
+    assert.ok(items[1].textContent.includes('🔒'), '只读连接应带锁标');
+    // 新建按钮
+    f.doc.getElementById('btn-newconn')!.click();
+    // 行内动作按钮顺序：每项 [连接, 编辑, 删除] → c1 的编辑 = .ca[1]，c2 的删除 = .ca[5]
+    const acts = f.doc.querySelectorAll('.conn-item .ca');
+    assert.strictEqual(acts.length, 6, '两个连接 × 3 个动作');
+    acts[1].click();
+    acts[5].click();
+    // 点击行 = 登录该连接
+    items[0].click();
+    const kinds = (f.win.__posted ?? []).map((m) => ({ kind: m.kind, connId: m.connId }));
+    assert.strictEqual(JSON.stringify(kinds), JSON.stringify([
+      { kind: 'newConnection', connId: undefined },
+      { kind: 'editConnection', connId: 'c1' },
+      { kind: 'removeConnection', connId: 'c2' },
+      { kind: 'connect', connId: 'c1' },
+    ]), '跨 realm 用 JSON 比较');
+  });
+
+  it('登录前：无已保存连接时显示新建引导，不崩溃', () => {
+    const st = state();
+    st.connections = []; st.activeConnectionId = undefined; st.objects = {}; st.schemas = [];
+    const f = loadView(st);
+    assert.strictEqual(f.errors.length, 0);
+    assert.strictEqual(f.doc.querySelectorAll('.conn-item').length, 0);
+    assert.ok(f.doc.getElementById('note')!.textContent.includes('尚未保存连接'), '应引导新建');
+    assert.ok(f.doc.getElementById('btn-newconn'), '新建按钮应存在');
+  });
+
+  it('已连接态：连接行 ✎/＋ 编辑与新建入口发消息', () => {
+    const f = loadView(state());
+    f.doc.getElementById('conn-edit')!.click();
+    f.doc.getElementById('conn-new')!.click();
+    const kinds = (f.win.__posted ?? []).filter((m) => m.kind === 'editConnection' || m.kind === 'newConnection')
+      .map((m) => ({ kind: m.kind, connId: m.connId }));
+    assert.strictEqual(JSON.stringify(kinds), JSON.stringify([
+      { kind: 'editConnection', connId: 'c1' },
+      { kind: 'newConnection', connId: undefined },
+    ]), '跨 realm 用 JSON 比较');
+  });
+
+  it('反向：未连接时对象树区域不渲染、Schema 禁用，不崩溃', () => {
     const st = state();
     st.connections = st.connections.map((c) => ({ ...c, connected: false }));
     st.activeConnectionId = 'c2';
@@ -119,6 +172,6 @@ describe('objectBrowser（jsdom 实执行）', () => {
     const f = loadView(st);
     assert.strictEqual(f.errors.length, 0);
     assert.strictEqual(f.doc.getElementById('schema-sel')!.disabled, true);
-    assert.ok(f.doc.getElementById('note')!.textContent.includes('未连接'), '应显示未连接引导');
+    assert.strictEqual(f.doc.querySelectorAll('.obj').length, 0, '未连接不渲染对象树');
   });
 });

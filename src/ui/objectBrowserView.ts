@@ -7,8 +7,9 @@ import * as vscode from 'vscode';
 import { DbObjectRef, OBJECT_TYPES, ObjectType, ConnectionConfig } from '../driver/types';
 import { ConnectionStore } from './connectionStore';
 import { SessionManager, SessionInfo } from '../sessions/sessionManager';
-import { BrowserState, initialState } from './objectBrowserState';
+import { BrowserState, initialState, connectionDetail } from './objectBrowserState';
 import { buildObjectBrowserHtml } from './objectBrowserHtml';
+import { ConnectionForm } from './connectionForm';
 
 export interface ObjectBrowserHosts {
   connect: (cfg: ConnectionConfig) => Promise<SessionInfo | undefined>;
@@ -71,6 +72,20 @@ export class ObjectBrowserView implements vscode.WebviewViewProvider {
         await this.sessions.closeSession(s.id, { silentRollback: true });
       }
       await this.update();
+    } else if (m.kind === 'newConnection') {
+      // 主编辑区打开连接表单（保存后经 tree.refresh 回刷本视图）
+      ConnectionForm.open(this.store, { refresh: () => this.refresh() });
+    } else if (m.kind === 'editConnection' && m.connId) {
+      const cfg = await this.store.get(m.connId);
+      if (cfg) { ConnectionForm.open(this.store, { refresh: () => this.refresh() }, cfg); }
+    } else if (m.kind === 'removeConnection' && m.connId) {
+      const cfg = await this.store.get(m.connId);
+      if (!cfg) { return; }
+      const pick = await vscode.window.showWarningMessage(`删除连接「${cfg.name}」？（不删除数据库对象）`, { modal: true }, '删除');
+      if (pick !== '删除') { return; }
+      for (const s of this.sessions.sessionsOfConnection(cfg.id)) { await this.sessions.closeSession(s.id, { silentRollback: true }); }
+      await this.store.remove(cfg.id);
+      await this.update(true);
     } else if (m.kind === 'setSchema' && m.schema && this.state.activeConnectionId) {
       this.browseSchema.set(this.state.activeConnectionId, m.schema);
       await this.update(true);
@@ -93,6 +108,7 @@ export class ObjectBrowserView implements vscode.WebviewViewProvider {
       connected: this.sessions.sessionsOfConnection(cfg.id).length > 0,
       schema: this.browseSchema.get(cfg.id)
         ?? this.sessions.sessionsOfConnection(cfg.id)[0]?.driver.currentSchema ?? '',
+      detail: connectionDetail(cfg), readOnly: cfg.readOnly,
     })) };
     // 活动连接：优先既有选择 → 第一个已连接 → 第一个
     const valid = state.connections.find((c) => c.id === state.activeConnectionId);

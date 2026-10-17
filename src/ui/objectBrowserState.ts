@@ -12,6 +12,23 @@ export interface BrowserConnection {
   connected: boolean;
   /** 当前浏览 Schema（浏览语义：不改变会话 CURRENT_SCHEMA） */
   schema: string;
+  /** 未连接列表的详情行：user@目标（服务名/TNS 别名/主机:端口/连接串） */
+  detail: string;
+  readOnly: boolean;
+}
+
+/** 连接详情行（登录前列表展示）：目标按寻址模式取 TNS 别名 / 连接串 / 服务名|主机:端口 */
+export function connectionDetail(cfg: {
+  username: string; mode: string; serviceName: string; host: string; port: number;
+  tnsAlias: string; connectString: string;
+}): string {
+  const user = cfg.username.trim() || '—';
+  if (cfg.mode === 'tns') { return `${user}@${cfg.tnsAlias.trim() || 'TNS'}`; }
+  if (cfg.mode === 'connstring') {
+    const cs = cfg.connectString.trim();
+    return `${user}@${cs ? (cs.startsWith('(') ? '连接描述符' : cs) : '—'}`;
+  }
+  return `${user}@${cfg.serviceName.trim() || `${cfg.host.trim() || 'localhost'}:${cfg.port}`}`;
 }
 
 export interface BrowserState {

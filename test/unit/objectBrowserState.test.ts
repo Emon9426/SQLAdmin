@@ -1,14 +1,41 @@
 /**
  * 对象浏览器状态纯逻辑（objectBrowserState）单元测试：
- * 连接自动命名、类型过滤 + 搜索过滤。
+ * 连接自动命名、连接详情行、类型过滤 + 搜索过滤。
  */
 import * as assert from 'assert';
-import { deriveConnectionName, visibleGroups, initialState } from '../../src/ui/objectBrowserState';
+import { deriveConnectionName, visibleGroups, initialState, connectionDetail } from '../../src/ui/objectBrowserState';
 import { DbObjectRef } from '../../src/driver/types';
 
 const ref = (type: string, name: string): DbObjectRef => ({ schema: 'HR', type: type as DbObjectRef['type'], name });
 
 describe('objectBrowserState · 对象浏览器逻辑', () => {
+  it('连接详情行：按寻址模式取 TNS 别名 / 连接串 / 服务名|主机:端口', () => {
+    assert.strictEqual(
+      connectionDetail({ username: 'HR', mode: 'basic', serviceName: 'orcl', host: '127.0.0.1', port: 1521, tnsAlias: '', connectString: '' }),
+      'HR@orcl',
+    );
+    assert.strictEqual(
+      connectionDetail({ username: 'HR', mode: 'basic', serviceName: '', host: 'db01', port: 1522, tnsAlias: '', connectString: '' }),
+      'HR@db01:1522',
+    );
+    assert.strictEqual(
+      connectionDetail({ username: 'hr', mode: 'tns', serviceName: '', host: '', port: 1521, tnsAlias: 'ORCLLOCAL', connectString: '' }),
+      'hr@ORCLLOCAL',
+    );
+    assert.strictEqual(
+      connectionDetail({ username: 'sys', mode: 'connstring', serviceName: '', host: '', port: 1521, tnsAlias: '', connectString: '10.0.0.5:1521/prod' }),
+      'sys@10.0.0.5:1521/prod',
+    );
+    assert.strictEqual(
+      connectionDetail({ username: 'sys', mode: 'connstring', serviceName: '', host: '', port: 1521, tnsAlias: '', connectString: '(DESCRIPTION=...)' }),
+      'sys@连接描述符',
+    );
+    assert.strictEqual(
+      connectionDetail({ username: '', mode: 'basic', serviceName: '', host: '', port: 1521, tnsAlias: '', connectString: '' }),
+      '—@localhost:1521',
+    );
+  });
+
   it('连接名自动派生：user@service / user@host / 空值回退', () => {
     assert.strictEqual(
       deriveConnectionName({ username: 'HR', serviceName: 'FREEPDB1', host: 'ignored', connectString: '', type: 'oracle' }),

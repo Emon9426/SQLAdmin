@@ -86,6 +86,15 @@ describe('SQLAdmin 集成（真实 Oracle 实机）', function () {
     const pwd = await api.store.getPassword(saved.id);
     assert.strictEqual(pwd, DBPASSWORD, '密码在 SecretStorage 中');
 
+    // 登录前：连接应出现在侧栏连接列表（未连接态，含 用户@目标 详情行）
+    api.objectBrowser.refresh();
+    await new Promise((r) => setTimeout(r, 300));
+    const pre = api.objectBrowser.currentState();
+    const pc = pre.connections.find((c: { name: string }) => c.name === 'IT-ORA');
+    assert.ok(pc, '侧栏应列出已保存连接（登录前列表）');
+    assert.strictEqual(pc.connected, false, '登录前应为未连接态');
+    assert.ok(String(pc.detail).includes(DBUSER), `列表详情行应含 用户@目标：${pc.detail}`);
+
     const session = await api.sessions.openSession(saved);
     assert.ok(session.driver.isConnected());
     assert.strictEqual(session.driver.currentSchema, DBUSER.toUpperCase());
