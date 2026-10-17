@@ -2,7 +2,7 @@
 
 在 VS Code 中完成 Oracle 日常开发：连接数据库、执行 SQL、**结果内直接编辑并提交/回滚**、导出、浏览数据库对象——对标 Oracle SQL Developer 的核心工作流。
 
-![Version](https://img.shields.io/badge/version-0.8.0-blue) ![License](https://img.shields.io/badge/license-Apache--2.0-green) ![VS Code](https://img.shields.io/badge/VS%20Code-1.85%2B-purple)
+![Version](https://img.shields.io/badge/version-0.9.0-blue) ![License](https://img.shields.io/badge/license-Apache--2.0-green) ![VS Code](https://img.shields.io/badge/VS%20Code-1.85%2B-purple)
 
 ## ✨ 功能特性
 
@@ -10,7 +10,7 @@
 | --- | --- |
 | 🔌 连接管理 | **登录前左侧列出全部已保存连接**（名称 + 用户@目标 + 只读锁标，行内 连接/编辑/删除，点击行即登录）；基本（主机/端口/服务名）、**TNS 别名（自动解析本机 tnsnames.ora）**、连接串三种寻址模式；连接/用户名/密码可保存（密码仅存 VS Code 安全存储，永不明文落盘）；编辑/新建在主编辑区表单完成；只读连接保护；SYSDBA/SYSOPER 角色 |
 | ⌨️ SQL 工作台 | `Ctrl+Enter` 执行当前语句（光标定位/选区），`Ctrl+Shift+Enter` 脚本执行；PL/SQL 块感知的语句切分；绑定变量提示；DBMS_OUTPUT 自动回收；SQL/PLSQL 语法高亮 |
-| 📊 结果网格 + 编辑 | 双击单元格直接编辑（类型校验）、行增删；**待提交变更集**（预览将执行的 DML）；提交/回滚按钮仅在存在数据变更时可用；连接断开/出错**默认回滚**；JOIN/聚合结果自动只读 |
+| 📊 结果网格 + 编辑 | **结果显示在 SQL 编辑器下方分栏**（PL/SQL Developer 风格，每个编辑器独立结果 tab，不抢占编辑器焦点）；双击单元格直接编辑（类型校验）、行增删；**待提交变更集**（预览将执行的 DML）；提交/回滚按钮仅在存在数据变更时可用；连接断开/出错**默认回滚**；JOIN/聚合结果自动只读 |
 | 💾 事务管理 | `Ctrl+Alt+C` 提交 / `Ctrl+Alt+R` 回滚；状态栏事务徽标实时显示未提交更改数 |
 | 📤 导出 | CSV / XLSX / JSON / INSERT 语句 / HTML 报表；支持已加载行或**全量流式重查**导出 |
 | 🪟 六类窗口（PL/SQL Developer 风格） | SQL 窗口（语句/脚本）/ Test 窗口（整块 PL/SQL 运行 + :绑定变量 + DBMS_OUTPUT）/ Debug 窗口（调试对象调用，断点/单步属 M4 路线图，当前为运行语义）/ Command 窗口（SQL*Plus 风格：DESC/EXEC 命令 + 整缓冲执行）/ 执行计划窗口（EXPLAIN PLAN + DBMS_XPLAN）/ 程序窗口（编译 PL/SQL 单元，错误按 USER_ERRORS 行号标红）；识别 .sql 与 .prc/.fnc/.pkh/.pkb/.trg/.typ/.tyb 等文件后缀，打开即可用活动连接执行 |
@@ -36,8 +36,8 @@ Oracle 驱动为 [node-oracledb](https://node-oracledb.readthedocs.io/) **thin �
 ### 2. 日常使用
 
 ```
-Ctrl+Enter          执行光标处语句（或选区）
-Ctrl+Shift+Enter    整个脚本顺序执行
+Ctrl+Enter          执行光标处语句；**有选区时仅执行选中代码**（Test/Debug/Command 窗口同样支持）
+Ctrl+Shift+Enter    脚本顺序执行（有选区时仅执行选中部分）
 Ctrl+Alt+N          新建工作台
 Ctrl+Alt+C / R      提交 / 回滚
 Ctrl+Alt+V          预览待提交更改（生成的 DML）
@@ -71,7 +71,7 @@ Shift+Alt+F         格式化 SQL
 ```bash
 npm install
 npm run compile        # 类型检查 + 打包
-npm test               # 107 个单元测试 + 20 个 VS Code 集成测试（真实 Oracle）
+npm test               # 107 个单元测试 + 22 个 VS Code 集成测试（真实 Oracle）
 npm run package:vsix   # 打包 vsix
 ```
 

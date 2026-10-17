@@ -2,6 +2,17 @@
 
 所有显著变更记录于此。格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循 [Semantic Versioning](https://semver.org/spec/v2.0.0.html)。
 
+## [0.9.0] - 2026-10-17
+
+### 新增
+
+- **结果面板下方分栏**：执行结果显示在 SQL 编辑器**下方**的独立编辑组（PL/SQL Developer 风格；此前抢占当前编辑组）；每个编辑器/文件独立结果 tab 堆叠在下方组，执行后焦点保持在 SQL 编辑器（ViewColumn 无 Below 符号值，经 moveEditorToBelowGroup + focusAboveGroup 布局命令实现）
+- **选区执行全面支持**：有非空选区时——SQL 窗口 Ctrl+Enter 仅执行选中语句、Ctrl+Shift+Enter 仅按脚本语义执行选中部分；Test/Debug 窗口仅执行选中代码块；Command 窗口仅执行选中缓冲（选区相对偏移换算行号）
+
+### 测试
+
+- 集成新增 TC-20（两条 DDL 选一条执行、另一条不得落库：语句+脚本双模式实证）、TC-21（结果 tab 位于不含文本编辑器的下方独立组）；22 集成 + 107 单测全绿
+
 ## [0.8.0] - 2026-10-17
 
 ### 新增

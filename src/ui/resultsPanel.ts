@@ -42,20 +42,35 @@ export class ResultsPanel {
     private resultContext: { schema?: string; table: string } | undefined,
     private reload: () => Promise<QueryResult | undefined>,
   ) {
+    // 下方分栏展示（PL/SQL Developer 风格）：结果固定在 SQL 编辑器下方的编辑组。
+    // ViewColumn 无 Below 符号值——先在当前组激活，再经布局命令下放（dockBelow），不抢占编辑器焦点
+    const shortLabel = key.replace(/^[a-z]+:/i, '').split(/[\\/]/).pop()?.split('?')[0] || key;
     this.panel = vscode.window.createWebviewPanel(
       'sqladmin.results',
-      `结果 · ${key}`,
+      `结果 · ${shortLabel}`,
       { viewColumn: vscode.ViewColumn.Active, preserveFocus: false },
       { enableScripts: true, retainContextWhenHidden: true },
     );
+    void this.dockBelow();
     this.panel.webview.onDidReceiveMessage((m) => this.onMessage(m));
     this.panel.onDidDispose(() => ResultsPanel.panels.delete(key));
+  }
+
+  /** 把面板下放到当前编辑组的下方分栏（已有下方组则并入堆叠），并把焦点还给上方编辑组 */
+  private async dockBelow(): Promise<void> {
+    try {
+      if (!this.panel.active) { this.panel.reveal(); }
+      await vscode.commands.executeCommand('workbench.action.moveEditorToBelowGroup');
+      await vscode.commands.executeCommand('workbench.action.focusAboveGroup');
+    } catch {
+      /* 布局命令不可用时保持当前组（仅展示位置差异，不影响功能） */
+    }
   }
 
   static forKey(key: string, sessionId: string, sessions: SessionManager,
     reload: () => Promise<QueryResult | undefined>): ResultsPanel {
     let p = ResultsPanel.panels.get(key);
-    if (p && p.sessionId === sessionId) { p.panel.reveal(); return p; }
+    if (p && p.sessionId === sessionId) { p.panel.reveal(undefined, true); return p; }
     if (p) { p.panel.dispose(); }
     p = new ResultsPanel(key, sessionId, sessions, undefined, reload);
     ResultsPanel.panels.set(key, p);

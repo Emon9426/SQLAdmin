@@ -434,6 +434,58 @@ describe('SQLAdmin 集成（真实 Oracle 实机）', function () {
     assert.strictEqual(typeof st.pendingChanges, 'number');
   });
 
+  it('TC-20 选区执行：语句/脚本模式均只执行选中代码', async () => {
+    const s = api.sessions.all()[0];
+    assert.ok(s, '前置：TC-01 已建立会话');
+    const has = async (t: string) => {
+      const q = await s.driver.execute(`SELECT COUNT(*) FROM user_tables WHERE table_name = '${t}'`, {}, { preferEditable: false });
+      return Number(q.rows![0][0]) === 1;
+    };
+    const file = path.join(os.tmpdir(), `sqladmin-it-sel-${Date.now()}.sql`);
+    const content = `CREATE TABLE IT_SEL_A (id NUMBER)\nCREATE TABLE IT_SEL_B (id NUMBER)\n`;
+    fs.writeFileSync(file, content, 'utf8');
+    try {
+      // 语句模式：仅选中第 1 行整条语句
+      const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
+      const editor = await vscode.window.showTextDocument(doc, { preview: false });
+      editor.selection = new vscode.Selection(0, 0, 0, doc.lineAt(0).range.end.character);
+      await vscode.commands.executeCommand('sqladmin.runStatement');
+      assert.ok(await has('IT_SEL_A'), '选中第 1 条语句已执行');
+      assert.strictEqual(await has('IT_SEL_B'), false, '未选中的第 2 条不得执行');
+
+      // 脚本模式：仅选中第 2 行整条语句（显式重新聚焦编辑器，确保 activeTextEditor 就绪）
+      await new Promise((r) => setTimeout(r, 300));
+      const ed2 = await vscode.window.showTextDocument(doc, { preview: false });
+      ed2.selection = new vscode.Selection(1, 0, 1, doc.lineAt(1).range.end.character);
+      await vscode.commands.executeCommand('sqladmin.runScript');
+      assert.ok(await has('IT_SEL_B'), '选中第 2 条语句按脚本语义执行');
+      await s.driver.execute('DROP TABLE IT_SEL_A', {}, { preferEditable: false });
+      await s.driver.execute('DROP TABLE IT_SEL_B', {}, { preferEditable: false });
+      await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+    } finally {
+      try { fs.unlinkSync(file); } catch { /* 已删 */ }
+    }
+  });
+
+  it('TC-21 结果面板在 SQL 编辑器下方独立分栏（不抢占当前编辑组）', async () => {
+    // 上面 TC-18/TC-20 的执行已产生多个结果面板（dockBelow 为异步布局命令，稍候收敛）
+    await new Promise((r) => setTimeout(r, 500));
+    const groups = vscode.window.tabGroups.all;
+    assert.ok(groups.length >= 2, `应存在多个编辑组（结果分栏），实际 ${groups.length}`);
+    const resultTabs = groups.flatMap((g) => g.tabs.filter((t) => String(t.label).startsWith('结果 ·')).map((t) => ({ g, t })));
+    assert.ok(resultTabs.length >= 1, '应存在结果面板 tab');
+    // 结果面板所在组不得同时承载 SQL 文本编辑器（= 下方独立分栏，而非抢占当前组）
+    // 文本 tab 的 input 有 uri 无 viewType；webview tab 相反
+    const isTextTab = (t: { input?: unknown }) => {
+      const i = t.input as { uri?: unknown; viewType?: string } | undefined;
+      return !!i && !!i.uri && !i.viewType;
+    };
+    for (const { g } of resultTabs) {
+      const hasEditor = g.tabs.some(isTextTab as never);
+      assert.strictEqual(hasEditor, false, `结果组混入了文本编辑器：${g.tabs.map((x) => x.label).join(', ')}`);
+    }
+  });
+
   after(async () => {
     if (!api || !dbAvailable) { return; }
     // 恢复被 TC-03 提交的修改（EMP 206 薪水 +111 → 还原）

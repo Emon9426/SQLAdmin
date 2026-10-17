@@ -36,9 +36,12 @@ export function windowKindForUri(uri: string, registered?: ReadonlyMap<string, W
 
 /** 各窗口新建时的模板内容（首行标记亦作为注册表丢失时的兜底识别） */
 export const WINDOW_TEMPLATES: Record<WindowKind, string> = {
-  sql: '-- SQLAdmin SQL 窗口 · Ctrl+Enter 执行当前语句 / Ctrl+Shift+Enter 执行脚本\nSELECT * FROM EMPLOYEES;\n',
-  test: `-- SQLAdmin Test 窗口 · 整块执行 PL/SQL（Ctrl+Enter）：支持 :绑定变量（执行时询问），DBMS_OUTPUT 自动回收
--- 断点/单步调试属 M4 路线图；当前为「运行」语义
+  sql: `-- SQLAdmin SQL 窗口 · Ctrl+Enter 执行当前语句 / Ctrl+Shift+Enter 执行脚本；有选区时仅执行选中代码
+-- 执行结果显示在窗口下方分栏
+SELECT * FROM EMPLOYEES;
+`,
+  test: `-- SQLAdmin Test 窗口 · 执行 PL/SQL 块（Ctrl+Enter）：支持 :绑定变量（执行时询问），DBMS_OUTPUT 自动回收
+-- 有选区时仅执行选中的代码块；断点/单步调试属 M4 路线图，当前为「运行」语义
 DECLARE
   v_count NUMBER;
 BEGIN
@@ -47,7 +50,7 @@ BEGIN
 END;
 `,
   debug: `-- SQLAdmin Debug 窗口 · 调用要调试的存储过程/函数（支持 :绑定变量，DBMS_OUTPUT 自动回收）
--- 断点/单步调试属 M4 路线图：当前为「运行」语义（与 Test 窗口同执行链）
+-- 有选区时仅执行选中的代码块；断点/单步调试属 M4 路线图：当前为「运行」语义
 DECLARE
   v_result NUMBER;
 BEGIN
@@ -55,7 +58,7 @@ BEGIN
   DBMS_OUTPUT.PUT_LINE('result = ' || v_result);
 END;
 `,
-  command: `-- SQLAdmin Command 窗口 · SQL*Plus 风格：Ctrl+Enter / 「执行」按钮运行整个缓冲
+  command: `-- SQLAdmin Command 窗口 · SQL*Plus 风格：Ctrl+Enter / 「执行」按钮运行整个缓冲（有选区时仅执行选中部分）
 -- 支持命令：DESC[RIBE] <[模式.]表>、EXEC[UTE] <语句>；其余语句按顺序执行
 DESC EMPLOYEES
 `,

@@ -314,10 +314,18 @@ async function ensureSession(sessions: SessionManager, cfg: ConnectionConfig, tr
   }
 }
 
-/** Test/Debug 窗口语义：整块执行 PL/SQL（不切分），:绑定变量 询问值，DBMS_OUTPUT 随结果面板回收 */
+/** 取执行文本：有非空选区时仅取选中部分（选区执行），否则整篇 */
+function executableText(editor: vscode.TextEditor): { text: string; baseOffset: number } {
+  if (editor.selection && !editor.selection.isEmpty) {
+    return { text: editor.document.getText(editor.selection), baseOffset: editor.document.offsetAt(editor.selection.start) };
+  }
+  return { text: editor.document.getText(), baseOffset: 0 };
+}
+
+/** Test/Debug 窗口语义：执行 PL/SQL 块（有选区时仅执行选中块），:绑定变量 询问值，DBMS_OUTPUT 随结果面板回收 */
 async function runTestWindow(editor: vscode.TextEditor, session: SessionInfo, sessions: SessionManager, output: vscode.OutputChannel): Promise<void> {
-  const text = editor.document.getText().trim();
-  if (!text) { vscode.window.showInformationMessage('SQLAdmin: Test 窗口为空'); return; }
+  const text = executableText(editor).text.trim();
+  if (!text) { vscode.window.showInformationMessage('SQLAdmin: Test 窗口为空（或未选中代码）'); return; }
   const binds = extractBinds(text);
   const values: Record<string, unknown> = {};
   const cached = bindValueCache.get(session.id) ?? {};
@@ -343,9 +351,9 @@ async function runTestWindow(editor: vscode.TextEditor, session: SessionInfo, se
   await panel.showResults([], logs);
 }
 
-/** Command 窗口语义：SQL*Plus 风格整缓冲执行——DESC/EXEC 命令翻译，其余语句顺序执行，输出进结果面板日志区 */
+/** Command 窗口语义：SQL*Plus 风格整缓冲执行——DESC/EXEC 命令翻译，其余语句顺序执行（有选区时仅执行选中部分） */
 async function runCommandWindow(editor: vscode.TextEditor, session: SessionInfo, sessions: SessionManager, output: vscode.OutputChannel): Promise<void> {
-  const text = editor.document.getText();
+  const text = executableText(editor).text;
   const cmds = splitCommandBuffer(text);
   if (cmds.length === 0) { vscode.window.showInformationMessage('SQLAdmin: Command 窗口为空（或仅注释）'); return; }
   const logs: string[] = [];
@@ -502,9 +510,12 @@ async function runInEditor(sessions: SessionManager, output: vscode.OutputChanne
   if (kind === 'program') { return runProgramWindow(editor, session, output, compileDiags); }
 
   let statements: { text: string; startOffset: number }[];
+  let baseOffset = 0; // 选区执行时语句偏移相对选区起点，行号需加上起点换算
   if (mode === 'statement') {
     if (editor.selection && !editor.selection.isEmpty) {
-      statements = [{ text: doc.getText(editor.selection), startOffset: doc.offsetAt(editor.selection.start) }];
+      // 选区执行：只执行选中代码
+      statements = [{ text: doc.getText(editor.selection), startOffset: 0 }];
+      baseOffset = doc.offsetAt(editor.selection.start);
     } else {
       const offset = doc.offsetAt(editor.selection.active);
       const stmt = statementAt(text, offset);
@@ -512,7 +523,10 @@ async function runInEditor(sessions: SessionManager, output: vscode.OutputChanne
       statements = [stmt];
     }
   } else {
-    statements = splitSql(text).filter((s) => s.text.replace(/--[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '').trim().length > 0);
+    // 脚本执行：有选区时仅按脚本语义执行选中部分
+    const scriptText = (editor.selection && !editor.selection.isEmpty) ? doc.getText(editor.selection) : text;
+    if (editor.selection && !editor.selection.isEmpty) { baseOffset = doc.offsetAt(editor.selection.start); }
+    statements = splitSql(scriptText).filter((s) => s.text.replace(/--[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '').trim().length > 0);
     if (statements.length === 0) { vscode.window.showInformationMessage('SQLAdmin: 未发现可执行语句'); return; }
   }
 
@@ -523,7 +537,7 @@ async function runInEditor(sessions: SessionManager, output: vscode.OutputChanne
   let stopOnError = true;
 
   for (const stmt of statements) {
-    const lineNo = text.slice(0, stmt.startOffset).split('\n').length;
+    const lineNo = text.slice(0, baseOffset + stmt.startOffset).split('\n').length;
     const t0 = Date.now();
     // 绑定变量（F2-08）
     const binds = extractBinds(stmt.text);
