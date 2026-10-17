@@ -1,8 +1,8 @@
 # SQLAdmin — Oracle Database Tools for VS Code
 
-在 VS Code 中完成 Oracle 日常开发：连接数据库、执行 SQL、**结果内直接编辑并提交/回滚**、导出、浏览数据库对象——对标 Oracle SQL Developer 的核心工作流，并内置**无需数据库的 Mock 演示连接**。
+在 VS Code 中完成 Oracle 日常开发：连接数据库、执行 SQL、**结果内直接编辑并提交/回滚**、导出、浏览数据库对象——对标 Oracle SQL Developer 的核心工作流。
 
-![Version](https://img.shields.io/badge/version-0.1.0-blue) ![License](https://img.shields.io/badge/license-Apache--2.0-green) ![VS Code](https://img.shields.io/badge/VS%20Code-1.85%2B-purple)
+![Version](https://img.shields.io/badge/version-0.6.0-blue) ![License](https://img.shields.io/badge/license-Apache--2.0-green) ![VS Code](https://img.shields.io/badge/VS%20Code-1.85%2B-purple)
 
 ## ✨ 功能特性
 
@@ -17,28 +17,23 @@
 | 🗂 对象浏览器 | 连接 → Schema → 表/视图/过程/函数/包/触发器/序列/同义词/类型；表数据一键打开（可编辑）；DDL 只读视图（带 SQL 高亮）；SELECT/INSERT 骨架生成 |
 | 🧹 格式化 | `Shift+Alt+F` 文档格式化 / `Ctrl+K Ctrl+F` 选区格式化（PL/SQL 方言、缩进/大小写可配） |
 | 🐘 架构预留 | 驱动抽象层（IDbDriver）+ PostgreSQL 注册位（v1.0 实装） |
-| 🧪 Mock 演示连接 | 内置内存 HR 示例库（14 员工/6 部门），无需 Oracle 即可体验全部功能 |
 
 > **路线图**（见 [docs/requirements.html](docs/requirements.html)）：PL/SQL 调试（M4，自研 DAP 适配器）、执行计划、PostgreSQL 实装（M5）。
 
 ## 🚀 快速开始
 
-### 1. 无数据库？30 秒体验
-
-命令面板（`Ctrl+Shift+P`）→ **SQLAdmin: 创建演示连接 (Mock, 无需数据库)** ——自动创建连接、打开工作台并预填示例查询，按 `Ctrl+Enter` 即可看到结果网格。
-
-### 2. 连接 Oracle
+### 1. 连接 Oracle
 
 1. 活动栏点击 SQLAdmin 图标 → **新建连接**
 2. 选择连接模式：
    - **基本**：主机 + 端口(1521) + 服务名（如 `XEPDB1`）
-   - **TNS 别名**：自动定位本机 `tnsnames.ora`（查找顺序：`TNS_ADMIN` → `%ORACLE_HOME%\network\admin` → `~\.oracle\network\admin`，可在设置 `sqladmin.tns.customPath` 指定），列出全部别名供选择
+   - **TNS 别名**：自动定位本机 `tnsnames.ora`（查找顺序：`TNS_ADMIN` → `%ORACLE_HOME%\network\admin` → Oracle 安装目录 `C:\Oracle\*` / `C:\app\*\product\*\dbhome_1` 等 → `~\.oracle\network\admin`，可在设置 `sqladmin.tns.customPath` 指定），列出全部别名供选择；连接时别名自动展开为完整描述符
    - **连接串**：Easy Connect（`host:1521/service`）或完整描述符
 3. 输入用户名/密码 → 选择密码保存策略 → **测试连接** → 保存
 
-Oracle 驱动为 [node-oracledb](https://node-oracledb.readthedocs.io/) **thin 模式**（纯 JavaScript，免安装 Oracle 客户端，支持 Oracle 12.1+）。如需连接 **Oracle 11.2** 或使用客户端高级特性，在设置中切换 `sqladmin.oracle.mode = thick`（需本机安装 Oracle Client / Instant Client）。
+Oracle 驱动为 [node-oracledb](https://node-oracledb.readthedocs.io/) **thin 模式**（纯 JavaScript，免安装 Oracle 客户端，支持 Oracle 12.1+）。主机/描述符中的 `localhost` 会自动归一化为 `127.0.0.1`（Windows 上 Node 优先解析 IPv6 `::1`，而 Oracle 监听器常仅监听 IPv4 回环）；把 TNS 别名误填为服务名时，错误信息会提示改用「TNS 别名」模式。如需连接 **Oracle 11.2** 或使用客户端高级特性，在设置中切换 `sqladmin.oracle.mode = thick`（需本机安装 Oracle Client / Instant Client）。
 
-### 3. 日常使用
+### 2. 日常使用
 
 ```
 Ctrl+Enter          执行光标处语句（或选区）
@@ -76,11 +71,11 @@ Shift+Alt+F         格式化 SQL
 ```bash
 npm install
 npm run compile        # 类型检查 + 打包
-npm test               # 59 个单元测试 + 15 个 VS Code 集成测试（Mock 驱动）
+npm test               # 94 个单元测试 + 18 个 VS Code 集成测试（真实 Oracle）
 npm run package:vsix   # 打包 vsix
 ```
 
-集成测试通过 `@vscode/test-electron` 在独立 VS Code 实例中运行，全流程（连接/查询/编辑/提交/回滚/导出/对象浏览/DDL/格式化）跑在 Mock 驱动上，无需真实 Oracle。
+集成测试通过 `@vscode/test-electron` 在独立 VS Code 实例中运行，全流程（连接/查询/编辑/提交/回滚/导出/对象浏览/DDL/格式化/四类窗口）跑在**真实 Oracle**（默认 `127.0.0.1:1521/orcl` 的 HR 示例账号，可用 `SQLADMIN_IT_CONN` / `SQLADMIN_IT_USER` / `SQLADMIN_IT_PASSWORD` 覆盖）上；数据库不可达时整套自动跳过，不影响无 Oracle 的机器与 CI。
 
 ### 🗄️ 本地 Oracle 实库测试（可选）
 
@@ -100,7 +95,7 @@ docker run -d --name oracle-free -p 1521:1521 -e ORACLE_PWD=SqlAdmin123 \
 docker logs -f oracle-free   # 等待 DATABASE IS READY TO USE!（gvenzl 镜像也可用 docker inspect 看 Health 状态）
 ```
 
-跑实库集成测试（在 `FREEPDB1` 中自动重建 HR 用户并灌入与 Mock 对齐的种子数据）：
+跑实库集成测试（在 `FREEPDB1` 中自动重建专用测试用户并灌入标准 HR 种子数据）：
 
 ```bash
 SQLADMIN_ORA_ENABLED=1 npm run test:oracle   # Git Bash / Linux / macOS

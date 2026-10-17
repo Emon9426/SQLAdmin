@@ -8,6 +8,7 @@ import {
 } from './types';
 import { generateDml } from '../core/changeset';
 import { splitSql } from '../core/splitter';
+import { loadTnsAliases, normalizeDescriptorHosts, toIpv4Loopback } from '../core/tns';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type OracleDB = any;
@@ -23,6 +24,12 @@ export function configureOracleMode(mode: 'thin' | 'thick', libDir?: string): vo
 }
 let configuredMode: 'thin' | 'thick' = 'thin';
 let configuredLibDir: string | undefined;
+
+/** 由扩展激活时根据设置调用（sqladmin.tns.customPath）：连接未单独指定 tnsFile 时的兜底路径 */
+export function configureTnsCustomPath(customPath: string): void {
+  tnsCustomPath = customPath;
+}
+let tnsCustomPath = '';
 
 function loadOracledb(): OracleDB {
   if (!oracledbModule) {
@@ -43,10 +50,53 @@ const CAPS: DriverCapabilities = {
   dialect: 'oracle',
 };
 
-function buildConnectString(cfg: ConnectionConfig): string {
-  if (cfg.mode === 'connstring') { return cfg.connectString; }
-  if (cfg.mode === 'tns') { return cfg.tnsAlias; }
-  return `${cfg.host}:${cfg.port}/${cfg.serviceName}`;
+/**
+ * 解析最终交给 node-oracledb 的 connectString：
+ * - basic：host 中 localhost 归一化为 127.0.0.1（Windows 上 Node 优先解析 IPv6 ::1，而监听器常仅监听 IPv4）；
+ * - tns：自行定位并解析 tnsnames.ora，把别名展开为完整描述符（thin 模式默认找不到 tnsnames.ora → NJS-516）；
+ * - connstring：Easy Connect / 描述符中的 localhost 同样归一化。
+ */
+export async function resolveConnectString(cfg: ConnectionConfig): Promise<string> {
+  if (cfg.mode === 'connstring') {
+    const s = cfg.connectString.trim();
+    if (!s) { throw new Error('ORA-12154: 连接串为空——请填写 host:port/service 或完整连接描述符'); }
+    return normalizeDescriptorHosts(s.replace(/^localhost(\s*[:/])/i, '127.0.0.1$1'));
+  }
+  if (cfg.mode === 'tns') {
+    const alias = cfg.tnsAlias.trim();
+    if (!alias) { throw new Error('ORA-12154: TNS 别名为空——请在连接配置中填写 tnsnames.ora 中的别名'); }
+    const tns = loadTnsAliases(cfg.tnsFile || tnsCustomPath);
+    if (tns.error && tns.entries.length === 0) {
+      throw new Error(`ORA-12154: ${tns.error}，无法解析 TNS 别名 "${alias}"`);
+    }
+    const wanted = alias.toUpperCase();
+    const entry = tns.entries.find((e) => e.aliases.some((a) => a.toUpperCase() === wanted));
+    if (!entry) {
+      const available = [...new Set(tns.entries.flatMap((e) => e.aliases))].slice(0, 12).join(', ');
+      throw new Error(`ORA-12154: tnsnames.ora（${tns.file}）中未找到别名 "${alias}"${available ? `——可用别名：${available}` : ''}`);
+    }
+    return normalizeDescriptorHosts(entry.description);
+  }
+  return `${toIpv4Loopback(cfg.host)}:${cfg.port}/${cfg.serviceName}`;
+}
+
+/**
+ * 服务名误填为 TNS 别名时的定向提示：监听器返回 NJS-518/ORA-12514 且该"服务名"
+ * 恰为 tnsnames.ora 别名（如 ORCLLOCAL），提示切换寻址模式。
+ */
+function withServiceHint(cfg: ConnectionConfig, message: string): string {
+  if (cfg.mode !== 'basic' || !/NJS-518|ORA-12514/.test(message)) { return message; }
+  const svc = cfg.serviceName.trim().toUpperCase();
+  if (!svc) { return message; }
+  try {
+    const tns = loadTnsAliases(cfg.tnsFile || tnsCustomPath);
+    if (tns.entries.some((e) => e.aliases.some((a) => a.toUpperCase() === svc))) {
+      return `${message}\n提示："${cfg.serviceName}" 是 tnsnames.ora 中的 TNS 别名而非数据库服务名——请把寻址模式改为「TNS 别名」再试`;
+    }
+  } catch {
+    /* 提示失败不影响原错误 */
+  }
+  return message;
 }
 
 /** 判断 SELECT 是否为「简单单表查询」→ 可编辑（F3-10） */
@@ -119,11 +169,15 @@ export class OracleDriver implements IDbDriver {
     const opts: Record<string, unknown> = {
       user: this.config.username,
       password: pwd,
-      connectString: buildConnectString(this.config),
+      connectString: await resolveConnectString(this.config),
     };
     if (this.config.role === 'sysdba') { opts.privilege = oracledb.SYSDBA; }
     else if (this.config.role === 'sysoper') { opts.privilege = oracledb.SYSOPER; }
-    this.conn = await oracledb.getConnection(opts);
+    try {
+      this.conn = await oracledb.getConnection(opts);
+    } catch (e: any) {
+      throw new Error(withServiceHint(this.config, e.message ?? String(e)));
+    }
     const schemaRes = await this.conn.execute('SELECT SYS_CONTEXT(\'USERENV\', \'CURRENT_SCHEMA\') FROM DUAL', [], { outFormat: oracledb.OUT_FORMAT_ARRAY });
     this.currentSchema = String(schemaRes.rows[0][0]).toUpperCase();
     await this.conn.execute('BEGIN DBMS_OUTPUT.ENABLE(NULL); END;', [], {});
@@ -137,13 +191,13 @@ export class OracleDriver implements IDbDriver {
       const conn = await oracledb.getConnection({
         user: this.config.username,
         password: pwd,
-        connectString: buildConnectString(this.config),
+        connectString: await resolveConnectString(this.config),
       });
       const v = await conn.execute('SELECT BANNER FROM V$VERSION WHERE ROWNUM = 1', [], { outFormat: oracledb.OUT_FORMAT_ARRAY });
       await conn.close();
       return { ok: true, detail: String(v.rows[0]?.[0] ?? '连接成功') };
     } catch (e: any) {
-      return { ok: false, detail: `${e.message ?? String(e)}` };
+      return { ok: false, detail: withServiceHint(this.config, `${e.message ?? String(e)}`) };
     }
   }
 

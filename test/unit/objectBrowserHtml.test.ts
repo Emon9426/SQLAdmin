@@ -44,7 +44,7 @@ function loadView(state: BrowserState): { doc: Jsdoc2; win: Win; errors: string[
 const state = (): BrowserState => ({
   connections: [
     { id: 'c1', name: '本地 Oracle', type: 'oracle', connected: true, schema: 'HR' },
-    { id: 'c2', name: '演示库', type: 'mock', connected: false, schema: '' },
+    { id: 'c2', name: '远程 Oracle', type: 'oracle', connected: false, schema: '' },
   ],
   activeConnectionId: 'c1',
   schemas: ['HR', 'SH', 'SYS'],

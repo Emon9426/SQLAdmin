@@ -72,11 +72,9 @@ export class ConnectionForm {
     cfg.savePassword = v.savePassword;
     cfg.role = v.role;
     cfg.readOnly = v.readOnly;
-    if (v.type === 'oracle') {
-      cfg.mode = v.mode;
-      cfg.host = v.host; cfg.port = Number(v.port) || 1521; cfg.serviceName = v.serviceName;
-      cfg.tnsAlias = v.tnsAlias; cfg.tnsFile = v.tnsFile; cfg.connectString = v.connectString;
-    }
+    cfg.mode = v.mode;
+    cfg.host = v.host; cfg.port = Number(v.port) || 1521; cfg.serviceName = v.serviceName;
+    cfg.tnsAlias = v.tnsAlias; cfg.tnsFile = v.tnsFile; cfg.connectString = v.connectString;
     return cfg;
   }
 
@@ -84,7 +82,7 @@ export class ConnectionForm {
   private async resolvePassword(v: FormValues): Promise<string | undefined> {
     if (v.password && v.password.length > 0) { return v.password; }
     if (this.edit) { return (await this.store.getPassword(this.edit.id)) ?? this.edit.password; }
-    return v.type === 'mock' ? 'demo' : undefined;
+    return undefined;
   }
 
   private async doTest(v: FormValues): Promise<void> {
@@ -109,7 +107,7 @@ export class ConnectionForm {
     if (!v.name) { v.name = deriveConnectionName(v); } // 留空自动命名：user@service
     const cfg = this.buildConfig(v, this.edit ?? newConnectionConfig());
     const pwd = await this.resolvePassword(v);
-    if (cfg.type !== 'mock' && cfg.savePassword && pwd === undefined) {
+    if (cfg.savePassword && pwd === undefined) {
       void this.panel.webview.postMessage({ kind: 'testResult', ok: false, detail: '请填写密码（或关闭「保存密码」改为每次连接时询问）' });
       return;
     }

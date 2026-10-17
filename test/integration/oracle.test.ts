@@ -1,6 +1,6 @@
 /**
  * Oracle 实库集成测试：验证 OracleDriver（node-oracledb thin 模式）在真实 Oracle 上的行为，
- * 断言与 Mock 集成套件（suite.ts）对齐——种子数据与 Mock HR 库一一对应。
+ * 断言与 VS Code 集成套件（suite.ts）互补——本文件在专用测试账号中重建种子数据。
  *
  * 门控：默认跳过；设置 SQLADMIN_ORA_ENABLED=1（或显式提供 SQLADMIN_ORA_CONN）后启用。
  * 运行：SQLADMIN_ORA_ENABLED=1 npm run test:oracle
@@ -47,7 +47,7 @@ const ENABLED = process.env.SQLADMIN_ORA_ENABLED === '1' || process.env.SQLADMIN
     await sys.execute(sysGrantsSql(TEST_USER));
     await sys.close();
 
-    // 2) HR：灌入与 Mock 对齐的种子数据
+    // 2) 测试账号：灌入标准 HR 种子数据
     const hr = await oracledb.getConnection({ user: TEST_USER, password: PASSWORD, connectString: CONN });
     for (const stmt of HR_SEED) {
       await hr.execute(stmt, {}, { autoCommit: true });

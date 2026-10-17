@@ -5,7 +5,7 @@
 import { ConnectionConfig } from '../driver/types';
 
 export interface FormValues {
-  name: string; type: 'oracle' | 'mock'; mode: 'basic' | 'tns' | 'connstring';
+  name: string; type: 'oracle'; mode: 'basic' | 'tns' | 'connstring';
   host: string; port: string; serviceName: string;
   tnsAlias: string; tnsFile: string; connectString: string;
   username: string; password: string; savePassword: boolean;
@@ -29,10 +29,10 @@ export function buildConnectionFormHtml(o: ConnectionFormHtmlOptions): string {
   const cfg = o.cfg;
   const nonce = o.nonce;
   const v: FormValues = {
-    name: cfg.name || '', type: cfg.type === 'mock' ? 'mock' : 'oracle', mode: cfg.mode,
+    name: cfg.name || '', type: 'oracle', mode: cfg.mode,
     host: cfg.host || '127.0.0.1', port: String(cfg.port || 1521), serviceName: cfg.serviceName || '',
     tnsAlias: cfg.tnsAlias || '', tnsFile: cfg.tnsFile || '', connectString: cfg.connectString || '',
-    username: cfg.username || (cfg.type === 'mock' ? 'HR' : ''),
+    username: cfg.username || '',
     password: '', savePassword: cfg.savePassword, role: cfg.role, readOnly: cfg.readOnly,
   };
   // 脚本上下文不做 HTML 实体转义（实体不解码会破坏数据）；< 统一转 < 防 </script> 逃逸
@@ -78,8 +78,7 @@ export function buildConnectionFormHtml(o: ConnectionFormHtmlOptions): string {
 
 <h3>基本</h3>
 <div class="row"><label>连接类型</label><div class="ctl"><div class="seg" id="seg-type">
-  <button type="button" data-v="oracle">Oracle</button>
-  <button type="button" data-v="mock">Mock 演示库</button>
+  <button type="button" data-v="oracle" class="on" disabled title="当前版本支持 Oracle（PostgreSQL 计划 v1.0）">Oracle</button>
 </div></div></div>
 <div class="row"><label>连接名称</label><div class="ctl"><input type="text" id="f-name" placeholder="留空自动命名（如 HR@FREEPDB1）"></div></div>
 
@@ -142,29 +141,23 @@ document.getElementById('f-savepwd').checked = S.values.savePassword;
 document.getElementById('f-ro').checked = S.values.readOnly;
 fill('f-role', S.values.role);
 document.getElementById('title').textContent = S.isEdit ? '编辑连接' : '新建数据库连接';
-if (S.values.password === undefined) { /* noop */ }
-document.getElementById('f-pwd').placeholder = S.isEdit ? '留空 = 保持原密码不变' : (S.values.type === 'mock' ? '演示库默认 demo' : '');
-if (S.values.type === 'mock') fill('f-user', S.values.username || 'HR');
+document.getElementById('f-pwd').placeholder = S.isEdit ? '留空 = 保持原密码不变' : '';
 S.aliases.forEach(a => { const o = document.createElement('option'); o.value = a; document.getElementById('tns-list').appendChild(o); });
 document.getElementById('tns-note').textContent = S.tnsError
   ? '⚠ ' + S.tnsError
   : (S.aliases.length ? '解析到 ' + S.aliases.length + ' 个别名（' + S.tnsFile + '）' : '未找到 tnsnames.ora，可手填别名或路径');
 
-function applyType(t) {
-  document.getElementById('sec-oracle').classList.toggle('hidden', t === 'mock');
-}
 function applyMode(m) {
   document.getElementById('m-basic').classList.toggle('hidden', m !== 'basic');
   document.getElementById('m-tns').classList.toggle('hidden', m !== 'tns');
   document.getElementById('m-cs').classList.toggle('hidden', m !== 'connstring');
 }
-seg(document.getElementById('seg-type'), S.values.type, applyType);
 seg(document.getElementById('seg-mode'), S.values.mode, applyMode);
 
 function gather() {
   return {
     name: document.getElementById('f-name').value.trim(),
-    type: document.querySelector('#seg-type .on').dataset.v,
+    type: 'oracle',
     mode: document.querySelector('#seg-mode .on').dataset.v,
     host: document.getElementById('f-host').value.trim(),
     port: document.getElementById('f-port').value.trim(),

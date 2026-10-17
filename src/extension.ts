@@ -4,8 +4,7 @@
 import * as vscode from 'vscode';
 import { ConnectionConfig, newConnectionConfig, ConnectionType, DbObjectRef } from './driver/types';
 import { registerDriver } from './driver/registry';
-import { OracleDriver, configureOracleMode } from './driver/oracleDriver';
-import { MockDriver, resetMockDatabase } from './driver/mockDriver';
+import { OracleDriver, configureOracleMode, configureTnsCustomPath } from './driver/oracleDriver';
 import { ConnectionStore } from './ui/connectionStore';
 import { SessionManager, SessionInfo } from './sessions/sessionManager';
 import { ObjectBrowserView } from './ui/objectBrowserView';
@@ -25,15 +24,15 @@ export async function activate(context: vscode.ExtensionContext) {
 
   // 驱动注册（F7-01）
   registerDriver('oracle', (cfg) => new OracleDriver(cfg));
-  registerDriver('mock', (cfg) => new MockDriver(cfg));
   registerDriver('postgres', () => {
-    throw new Error('PostgreSQL 支持预留中（计划 v1.0，M5）——当前版本提供 Oracle 与 Mock 演示连接');
+    throw new Error('PostgreSQL 支持预留中（计划 v1.0，M5）——当前版本提供 Oracle 连接');
   });
   const oracleCfg = vscode.workspace.getConfiguration('sqladmin.oracle');
   configureOracleMode(
     oracleCfg.get('mode') === 'thick' ? 'thick' : 'thin',
     oracleCfg.get('clientLibDir') || undefined,
   );
+  configureTnsCustomPath(vscode.workspace.getConfiguration('sqladmin.tns').get('customPath') ?? '');
 
   const store = new ConnectionStore(context);
   const sessions = new SessionManager(store);
@@ -84,16 +83,6 @@ export async function activate(context: vscode.ExtensionContext) {
   /* ---------------- 连接管理（F1） ---------------- */
 
   reg('sqladmin.addConnection', () => ConnectionForm.open(store, tree));
-  reg('sqladmin.createDemoConnection', async () => {
-    const existing = (await store.list()).find((c) => c.type === 'mock');
-    const cfg = existing ?? newConnectionConfig({
-      name: '演示数据库 (Mock HR)', type: 'mock', username: 'HR',
-    });
-    if (!existing) { await store.save({ ...cfg, password: 'demo', savePassword: true }); }
-    await ensureSession(sessions, cfg, tree);
-    vscode.window.showInformationMessage('SQLAdmin: 演示连接就绪（内存 HR 示例库：EMPLOYEES 14 行 / DEPARTMENTS 6 行）');
-    await vscode.commands.executeCommand('sqladmin.newWorksheet');
-  });
   reg('sqladmin.editConnection', (node) => {
     const cfg = node?.kind === 'connection' ? node.cfg : undefined;
     if (cfg) { ConnectionForm.open(store, tree, cfg); }
@@ -277,7 +266,6 @@ export async function activate(context: vscode.ExtensionContext) {
   const api = {
     sessions, store, tree, output, windowKinds, objectBrowser,
     openTypedWindowWith,
-    resetMock: () => resetMockDatabase(),
     createSessionFor: async (cfg: ConnectionConfig) => ensureSession(sessions, cfg, tree),
   };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -357,7 +345,7 @@ async function runTestWindow(editor: vscode.TextEditor, session: SessionInfo, se
 /** 执行计划窗口：EXPLAIN PLAN + DBMS_XPLAN，只读文档并排展示（估算计划） */
 async function runExplainWindow(editor: vscode.TextEditor, session: SessionInfo, output: vscode.OutputChannel): Promise<void> {
   if (!session.driver.capabilities.supportsExplainPlan) {
-    vscode.window.showInformationMessage('SQLAdmin: 当前驱动不支持执行计划（Mock 演示库）——请使用 Oracle 连接');
+    vscode.window.showInformationMessage('SQLAdmin: 当前驱动不支持执行计划——请使用 Oracle 连接');
     return;
   }
   const doc = editor.document;

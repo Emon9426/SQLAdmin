@@ -34,8 +34,7 @@ export const TYPE_LABELS: Record<string, string> = {
 
 /** 新连接留空名称时自动派生：user@service / user@host / user@连接串 */
 export function deriveConnectionName(v: { username: string; serviceName: string; host: string; connectString: string; type: string }): string {
-  const user = v.username.trim() || (v.type === 'mock' ? 'MOCK' : 'DB');
-  if (v.type === 'mock') { return `${user} 演示库`; }
+  const user = v.username.trim() || 'DB';
   const where = v.serviceName.trim() || v.host.trim() || v.connectString.trim() || 'DB';
   return `${user}@${where}`;
 }

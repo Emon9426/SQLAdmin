@@ -124,14 +124,18 @@ describe('connectionForm · 连接表单 webview（jsdom 实执行）', () => {
     assert.ok(posted(f.win).some((m) => m.kind === 'cancel'));
   });
 
-  it('正向：类型/模式分段切换正确显隐区块', () => {
+  it('正向：连接类型固定 Oracle（无演示库入口），模式分段切换正确显隐区块', () => {
     const f = loadForm();
+    const html = buildConnectionFormHtml({
+      cfg: newConnectionConfig(), aliases: [], tnsFile: '', tnsError: '', isEdit: false, nonce: 'n',
+    });
+    assert.ok(!/data-v="mock"/.test(html), 'Mock 演示库已移除，表单不得再出现');
     const hidden = (id: string) => f.doc.getElementById(id)!.classList.contains('hidden');
     assert.ok(!hidden('sec-oracle'), 'oracle 类型初始显示寻址区');
-    f.doc.querySelector('#seg-type button[data-v="mock"]')!.click();
-    assert.ok(hidden('sec-oracle'), 'mock 类型应隐藏寻址区');
     f.doc.querySelector('#seg-mode button[data-v="connstring"]')!.click();
     assert.ok(!hidden('m-cs') && hidden('m-basic'), 'connstring 模式显示连接串区、隐藏基本区');
+    f.doc.querySelector('#seg-mode button[data-v="tns"]')!.click();
+    assert.ok(!hidden('m-tns') && hidden('m-cs'), 'tns 模式显示别名区、隐藏连接串区');
   });
 
   it('名称留空合法（自动命名）：保存消息照发且携带空名称', () => {

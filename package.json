@@ -2,7 +2,7 @@
   "name": "sqladmin",
   "displayName": "SQLAdmin — Oracle Database Tools",
   "description": "Oracle database development toolkit for VS Code: connect, run SQL, edit results with commit/rollback, export, browse objects (SQL Developer-style), with PostgreSQL-ready driver abstraction.",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "publisher": "EmonZhang3438",
   "license": "Apache-2.0",
   "icon": "media/icon.png",
@@ -148,11 +148,6 @@
         "command": "sqladmin.showOutputChannel",
         "title": "显示输出通道",
         "category": "SQLAdmin"
-      },
-      {
-        "command": "sqladmin.createDemoConnection",
-        "title": "创建演示连接 (Mock, 无需数据库)",
-        "category": "SQLAdmin"
       }
     ],
     "keybindings": [
@@ -215,7 +210,7 @@
     "viewsWelcome": [
       {
         "view": "sqladmin.connections",
-        "contents": "尚未创建数据库连接。\n[新建连接](command:sqladmin.addConnection)\n[创建演示连接 (Mock, 无需数据库)](command:sqladmin.createDemoConnection)\n要了解 SQLAdmin 功能，请查看 README。"
+        "contents": "尚未创建数据库连接。\n[新建连接](command:sqladmin.addConnection)\n要了解 SQLAdmin 功能，请查看 README。"
       }
     ],
     "menus": {

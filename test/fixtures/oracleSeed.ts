@@ -1,5 +1,5 @@
 /**
- * Oracle 实库测试种子：与 Mock 驱动 HR 示例库完全对齐（src/driver/mockDriver.ts 的 seed()）。
+ * Oracle 实库测试种子：标准 HR 示例库子集（14 员工/6 部门 + 9 个代码对象）。
  * 由 test/integration/oracle.test.ts 在 before 钩子中逐条执行（oracledb thin 模式，无需客户端）。
  * 语句不带结尾分号（node-oracledb 逐条 execute，ORACLE 不接受多余分号）。
  * 注意：UPDATE_JOB_HISTORY 触发器引用 JOB_HISTORY 表，必须先建表再建触发器；
@@ -18,7 +18,7 @@ export function sysGrantsSql(user: string): string {
   return `GRANT CONNECT, RESOURCE, CREATE VIEW, CREATE SYNONYM TO ${user}`;
 }
 
-/** 以 HR 执行：表 + 数据 + 代码对象（列结构/行数据与 Mock 一一对应） */
+/** 以测试账号执行：表 + 数据 + 代码对象 */
 export const HR_SEED: string[] = [
   // ---- 表 ----
   `CREATE TABLE EMPLOYEES (
@@ -48,7 +48,7 @@ export const HR_SEED: string[] = [
   'COMMENT ON COLUMN EMPLOYEES.EMPLOYEE_ID IS \'主键，员工编号\'',
   'COMMENT ON COLUMN EMPLOYEES.SALARY IS \'月薪\'',
 
-  // ---- 数据：14 名员工 / 6 个部门（与 Mock 相同）----
+  // ---- 数据：14 名员工 / 6 个部门（标准 HR 子集）----
   `INSERT INTO EMPLOYEES (EMPLOYEE_ID, FIRST_NAME, LAST_NAME, EMAIL, HIRE_DATE, JOB_ID, SALARY, COMMISSION_PCT, DEPARTMENT_ID) VALUES
   (100, 'Steven', 'King', 'SKING', TO_DATE('2003-06-17','YYYY-MM-DD'), 'AD_PRES', 24000, NULL, 90),
   (101, 'Neena', 'Kochhar', 'NKOCHHAR', TO_DATE('2005-09-21','YYYY-MM-DD'), 'AD_VP', 17000, NULL, 90),
@@ -72,7 +72,7 @@ export const HR_SEED: string[] = [
   (90, 'Executive', 100, 1700),
   (110, 'Accounting', 205, 1700)`,
 
-  // ---- 代码对象（与 Mock 的 9 个对象一致）----
+  // ---- 代码对象（9 个）----
   `CREATE OR REPLACE VIEW EMP_DETAILS_VIEW AS
   SELECT e.employee_id, e.last_name, d.department_name
     FROM employees e JOIN departments d ON d.department_id = e.department_id`,

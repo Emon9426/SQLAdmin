@@ -70,7 +70,7 @@ export class ConnectionsTree implements vscode.TreeDataProvider<TreeNode> {
         ? new vscode.ThemeColor('testing.iconPassed')
         : new vscode.ThemeColor('descriptionForeground'));
       const schema = this.currentBrowseSchema(element.cfg.id);
-      item.description = element.connected ? `${schema ?? ''} ●` : (element.cfg.type === 'mock' ? '演示' : '');
+      item.description = element.connected ? `${schema ?? ''} ●` : '';
       item.tooltip = `${element.cfg.type.toUpperCase()} · ${element.cfg.mode}${element.cfg.readOnly ? ' · 只读 🔒' : ''}`;
       item.command = { command: 'sqladmin.connect', title: '连接', arguments: [element] };
       return item;

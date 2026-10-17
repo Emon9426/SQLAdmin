@@ -2,6 +2,22 @@
 
 所有显著变更记录于此。格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循 [Semantic Versioning](https://semver.org/spec/v2.0.0.html)。
 
+## [0.6.0] - 2026-10-17
+
+### 变更
+
+- **移除 Mock 演示库**：删除 `sqladmin.createDemoConnection` 命令、Mock 驱动、表单 Mock 类型入口与欢迎页演示链接；连接类型仅保留 Oracle（PostgreSQL 仍为 v1.0 预留）
+
+### 修复
+
+- **Oracle 连接 `NJS-503 ... ECONNREFUSED ::1:1521`**：Windows 上 Node 将 `localhost` 解析为 IPv6 `::1`，而 Oracle 监听器常仅监听 IPv4 回环——基本/连接串/描述符三种形态中的 `localhost` 现统一归一化为 `127.0.0.1`
+- **TNS 别名连接失败（NJS-516）**：thin 模式默认找不到 `tnsnames.ora`——驱动现自行定位（新增扫描 Oracle 安装目录 `C:\Oracle\*`、`C:\app\*\product\*\dbhome_1` 等 OFA 布局）并把别名展开为完整连接描述符
+- **服务名误填为 TNS 别名（NJS-518/ORA-12514）**：错误信息追加定向提示（改用「TNS 别名」模式）
+
+### 测试
+
+- 集成套件由 Mock 驱动改为**真实 Oracle**（默认 `127.0.0.1:1521/orcl` HR，环境变量可覆盖；不可达时自动跳过）；新增 TC-17 连接错误可诊断性用例；单测 94 + 集成 18 全绿
+
 ## [0.1.0] - 2026-09-29
 
 首个发布（对应需求文档 M0–M3 范围）。

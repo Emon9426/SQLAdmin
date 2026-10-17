@@ -1,10 +1,10 @@
 /**
  * SQLAdmin 驱动抽象层（需求 F7-01）。
- * 所有功能仅依赖本接口；Oracle/Mock/PostgreSQL 驱动各自实现，
+ * 所有功能仅依赖本接口；Oracle/PostgreSQL 驱动各自实现，
  * UI 与核心层通过 registry 获取驱动实例。
  */
 
-export type ConnectionType = 'oracle' | 'mock' | 'postgres';
+export type ConnectionType = 'oracle' | 'postgres';
 
 /** 连接寻址模式（F1-01/F1-05） */
 export type AddressMode = 'basic' | 'tns' | 'connstring';
@@ -38,7 +38,7 @@ export function newConnectionConfig(partial: Partial<ConnectionConfig> = {}): Co
     name: partial.name ?? 'New Connection',
     type: partial.type ?? 'oracle',
     mode: partial.mode ?? 'basic',
-    host: partial.host ?? 'localhost',
+    host: partial.host ?? '127.0.0.1',
     port: partial.port ?? 1521,
     serviceName: partial.serviceName ?? '',
     tnsAlias: partial.tnsAlias ?? '',
@@ -125,7 +125,7 @@ export interface DriverCapabilities {
   supportsDbmsOutput: boolean;
   supportsExplainPlan: boolean;
   supportsDebug: boolean;
-  dialect: 'oracle' | 'postgres' | 'mock';
+  dialect: 'oracle' | 'postgres';
 }
 
 export interface ConnectTestResult { ok: boolean; detail: string }

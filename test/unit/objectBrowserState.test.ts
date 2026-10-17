@@ -9,7 +9,7 @@ import { DbObjectRef } from '../../src/driver/types';
 const ref = (type: string, name: string): DbObjectRef => ({ schema: 'HR', type: type as DbObjectRef['type'], name });
 
 describe('objectBrowserState · 对象浏览器逻辑', () => {
-  it('连接名自动派生：user@service / user@host / mock', () => {
+  it('连接名自动派生：user@service / user@host / 空值回退', () => {
     assert.strictEqual(
       deriveConnectionName({ username: 'HR', serviceName: 'FREEPDB1', host: 'ignored', connectString: '', type: 'oracle' }),
       'HR@FREEPDB1',
@@ -19,8 +19,8 @@ describe('objectBrowserState · 对象浏览器逻辑', () => {
       'system@db.example.com',
     );
     assert.strictEqual(
-      deriveConnectionName({ username: '', serviceName: '', host: '', connectString: '', type: 'mock' }),
-      'MOCK 演示库',
+      deriveConnectionName({ username: '', serviceName: '', host: '', connectString: '', type: 'oracle' }),
+      'DB@DB',
     );
   });
 
