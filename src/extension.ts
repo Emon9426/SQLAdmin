@@ -15,6 +15,7 @@ import { ConnectionForm } from './ui/connectionForm';
 import { WindowKind, windowKindForUri, WINDOW_TEMPLATES } from './ui/windowKinds';
 import { deriveConnectionName } from './ui/objectBrowserState';
 import { CompletionProvider, SqlFormatProvider } from './providers/sqlProviders';
+import { RunLensProvider, RUN_LENS_COMMAND, runLensKindFactory } from './providers/runLens';
 import { splitSql, statementAt, extractBinds } from './core/splitter';
 import { splitCommandBuffer, describeTableText } from './core/sqlplus';
 
@@ -142,6 +143,10 @@ export async function activate(context: vscode.ExtensionContext) {
   const windowKinds = new Map<string, WindowKind>();
   const compileDiags = vscode.languages.createDiagnosticCollection('sqladmin-compile');
   context.subscriptions.push(compileDiags);
+  // 行号区执行镜头（SQL 窗口/.sql 文件：▶ 执行 / ▶▶ 执行全部）
+  context.subscriptions.push(vscode.languages.registerCodeLensProvider(
+    'sqladmin-sql', new RunLensProvider(runLensKindFactory(windowKinds)),
+  ));
   const openTypedWindowWith = async (kind: WindowKind, session: SessionInfo) => {
     const doc = await vscode.workspace.openTextDocument({ language: 'sqladmin-sql', content: WINDOW_TEMPLATES[kind] });
     await vscode.window.showTextDocument(doc, { preview: false });
@@ -156,6 +161,24 @@ export async function activate(context: vscode.ExtensionContext) {
 
   reg('sqladmin.runStatement', () => runInEditor(sessions, output, 'statement', windowKinds, compileDiags));
   reg('sqladmin.runScript', () => runInEditor(sessions, output, 'script', windowKinds, compileDiags));
+  // 行号区执行镜头的内部命令：对指定编辑器执行单条语句（stmtText 省略 = 整篇脚本）；返回执行摘要
+  reg(RUN_LENS_COMMAND, async (uriStr: string, stmtText?: string): Promise<{ executed: number; errors: string[] } | { executed: 0; errors: string[]; reason: string }> => {
+    const editor = vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === uriStr);
+    if (!editor) { return { executed: 0, errors: [], reason: 'editor-not-found' }; }
+    const session = sessions.active(uriStr) ?? gBrowser?.activeSession() ?? sessions.all()[0];
+    if (!session) { return { executed: 0, errors: [], reason: 'no-session' }; }
+    let statements: Array<{ text: string; startOffset: number }>;
+    if (stmtText === undefined) {
+      statements = splitSql(editor.document.getText())
+        .filter((s) => s.text.replace(/--[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '').trim().length > 0);
+      if (statements.length === 0) { return { executed: 0, errors: [], reason: 'no-statements' }; }
+    } else {
+      statements = [{ text: stmtText, startOffset: 0 }];
+    }
+    const summary = { executed: 0, errors: [] as string[] };
+    await runSqlStatements(editor, session, sessions, output, statements, summary);
+    return summary;
+  });
 
   /* ---------------- 事务（F3-09） ---------------- */
 
@@ -529,7 +552,18 @@ async function runInEditor(sessions: SessionManager, output: vscode.OutputChanne
     statements = splitSql(scriptText).filter((s) => s.text.replace(/--[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '').trim().length > 0);
     if (statements.length === 0) { vscode.window.showInformationMessage('SQLAdmin: 未发现可执行语句'); return; }
   }
+  return runSqlStatements(editor, session, sessions, output, statements.map((s) => ({ ...s, startOffset: baseOffset + s.startOffset })));
+}
 
+/**
+ * 语句执行核心：绑定变量询问 → 顺序执行 → 结果面板（下方分栏）展示。
+ * 供 runInEditor（语句/脚本/选区）与行号区执行镜头（runStatementIn）复用；
+ * statements 的 startOffset 须为文档绝对偏移（供行号提示）。
+ */
+async function runSqlStatements(editor: vscode.TextEditor, session: SessionInfo, sessions: SessionManager, output: vscode.OutputChannel,
+  statements: Array<{ text: string; startOffset: number }>, summary?: { executed: number; errors: string[] }): Promise<void> {
+  const text = editor.document.getText();
+  const panelKey = editor.document.uri.toString();
   const driver = session.driver;
   const maxRows = fetchRows();
   const results: import('./driver/types').QueryResult[] = [];
@@ -537,7 +571,7 @@ async function runInEditor(sessions: SessionManager, output: vscode.OutputChanne
   let stopOnError = true;
 
   for (const stmt of statements) {
-    const lineNo = text.slice(0, baseOffset + stmt.startOffset).split('\n').length;
+    const lineNo = text.slice(0, stmt.startOffset).split('\n').length;
     const t0 = Date.now();
     // 绑定变量（F2-08）
     const binds = extractBinds(stmt.text);
@@ -579,6 +613,10 @@ async function runInEditor(sessions: SessionManager, output: vscode.OutputChanne
     if (!lastSelect) { return undefined; }
     return driver.execute(lastSelect.sql, {}, { maxRows });
   };
+  if (summary) {
+    summary.executed = results.filter((r) => !r.error).length;
+    summary.errors = results.filter((r) => r.error).map((r) => r.error ?? 'unknown');
+  }
   const panel = ResultsPanel.forKey(panelKey, session.id, sessions, reloadFn);
   panel.setReloadContext(reloadFn, [...results].reverse().find((r) => r.kind === 'SELECT')?.sql ?? '');
   await panel.showResults(results, logs);

@@ -486,6 +486,51 @@ describe('SQLAdmin 集成（真实 Oracle 实机）', function () {
     }
   });
 
+  it('TC-22 行号区执行镜头：▶ 执行单条语句 / ▶▶ 执行全部', async () => {
+    const s = api.sessions.all()[0];
+    assert.ok(s, '前置：TC-01 已建立会话');
+    const has = async (t: string) => {
+      const q = await s.driver.execute(`SELECT COUNT(*) FROM user_tables WHERE table_name = '${t}'`, {}, { preferEditable: false });
+      return Number(q.rows![0][0]) === 1;
+    };
+    const file = path.join(os.tmpdir(), `sqladmin-it-lens-${Date.now()}.sql`);
+    fs.writeFileSync(file, `-- lens 测试\nCREATE TABLE IT_LENS_A (id NUMBER);\nCREATE TABLE IT_LENS_B (id NUMBER);\n`, 'utf8');
+    // 幂等预清理：上次失败运行可能残留表（ORA-00955 会污染断言）
+    const dropQuiet = async (t: string) => {
+      try { await s.driver.execute(`DROP TABLE ${t}`, {}, { preferEditable: false }); } catch { /* 不存在则忽略 */ }
+    };
+    await dropQuiet('IT_LENS_A');
+    await dropQuiet('IT_LENS_B');
+    try {
+      const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
+      await vscode.window.showTextDocument(doc, { preview: false });
+      const lenses = (await vscode.commands.executeCommand('vscode.executeCodeLensProvider', doc.uri)) as Array<{ range: unknown; command?: { title: string; command: string; arguments?: unknown[] } }>;
+      const titles = lenses.map((l) => l.command?.title);
+      assert.ok(titles.includes('▶▶ 执行全部'), `应有执行全部镜头：${JSON.stringify(titles)}`);
+      const runLenses = lenses.filter((l) => l.command?.title === '▶ 执行');
+      assert.strictEqual(runLenses.length, 2, '每条语句一个执行镜头');
+
+      // 点击第 2 条语句的镜头 → 仅 IT_LENS_B 落库
+      const lens = runLenses[1].command!;
+      const r1 = await vscode.commands.executeCommand(lens.command, ...(lens.arguments ?? [])) as { executed: number; errors: string[] };
+      assert.deepStrictEqual(r1, { executed: 1, errors: [] }, `镜头执行摘要：${JSON.stringify(r1)}`);
+      assert.strictEqual(await has('IT_LENS_A'), false, '未点击的语句不得执行');
+      assert.ok(await has('IT_LENS_B'), '镜头点击的语句已执行');
+
+      // 点击「执行全部」→ 整篇脚本（A 补齐；B 重复建表报错属预期，不掩盖 A 的落库）
+      const all = lenses.find((l) => l.command?.title === '▶▶ 执行全部')!.command!;
+      const r2 = await vscode.commands.executeCommand(all.command, ...(all.arguments ?? [])) as { executed: number; errors: string[]; reason?: string };
+      assert.strictEqual(r2.executed >= 1, true, `执行全部摘要：${JSON.stringify(r2)}`);
+      assert.ok(await has('IT_LENS_A'), `执行全部后 A 应落库：${JSON.stringify(r2)}`);
+
+      await dropQuiet('IT_LENS_A');
+      await dropQuiet('IT_LENS_B');
+      await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+    } finally {
+      try { fs.unlinkSync(file); } catch { /* 已删 */ }
+    }
+  });
+
   after(async () => {
     if (!api || !dbAvailable) { return; }
     // 恢复被 TC-03 提交的修改（EMP 206 薪水 +111 → 还原）

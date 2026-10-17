@@ -2,6 +2,17 @@
 
 所有显著变更记录于此。格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循 [Semantic Versioning](https://semver.org/spec/v2.0.0.html)。
 
+## [0.10.0] - 2026-10-17
+
+### 新增
+
+- **行号区执行镜头（CodeLens）**：SQL 窗口与 .sql 文件的行号区显示「▶ 执行」（每条语句一个，PL/SQL 块整体一个）+ 首行「▶▶ 执行全部」，点击即执行并在下方分栏显示结果；整块语义窗口（Test/Debug/Command/执行计划/程序）不提供镜头（执行语义不同）；语句定位纯函数 runLensCore 独立单测
+- 内部命令 `sqladmin.runStatementIn`（镜头执行入口）返回执行摘要（executed/errors），便于诊断
+
+### 测试
+
+- 单测 111（镜头定位纯函数）+ 集成 23（TC-22：镜头点击 DDL 落库实证——单条镜头只执行该语句、「执行全部」整篇执行；TC-18/20/22 补幂等预清理防残留表污染）全绿
+
 ## [0.9.0] - 2026-10-17
 
 ### 新增

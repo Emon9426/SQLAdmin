@@ -37,7 +37,7 @@ export function windowKindForUri(uri: string, registered?: ReadonlyMap<string, W
 /** 各窗口新建时的模板内容（首行标记亦作为注册表丢失时的兜底识别） */
 export const WINDOW_TEMPLATES: Record<WindowKind, string> = {
   sql: `-- SQLAdmin SQL 窗口 · Ctrl+Enter 执行当前语句 / Ctrl+Shift+Enter 执行脚本；有选区时仅执行选中代码
--- 执行结果显示在窗口下方分栏
+-- 行号区「▶ 执行」可点击执行单条语句；结果显示在窗口下方分栏
 SELECT * FROM EMPLOYEES;
 `,
   test: `-- SQLAdmin Test 窗口 · 执行 PL/SQL 块（Ctrl+Enter）：支持 :绑定变量（执行时询问），DBMS_OUTPUT 自动回收
