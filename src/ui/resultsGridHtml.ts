@@ -33,13 +33,28 @@ export interface PanelState {
 
 export const nullishSentinel = '__SQLADMIN_NULL__';
 
+/** 单元格文本上限：超长 CLOB/VARCHAR 截断显示（全量经导出获取） */
+export const MAX_CELL_CHARS = 2000;
+/** BLOB 十六进制预览字节数上限 */
+export const MAX_BLOB_HEX_BYTES = 256;
+
 export function stringify(v: unknown): string {
   if (v === null || v === undefined) { return nullishSentinel; }
   if (v instanceof Date) {
     const p = (x: number) => String(x).padStart(2, '0');
     return `${v.getFullYear()}-${p(v.getMonth() + 1)}-${p(v.getDate())} ${p(v.getHours())}:${p(v.getMinutes())}:${p(v.getSeconds())}`;
   }
-  return String(v);
+  // BLOB / RAW（fetchAsBuffer 取回）：hex 预览 + 总字节数标注
+  if (typeof Buffer !== 'undefined' && Buffer.isBuffer(v)) {
+    if (v.length === 0) { return '(空 BLOB)'; }
+    const head = v.subarray(0, MAX_BLOB_HEX_BYTES).toString('hex').toUpperCase();
+    return v.length > MAX_BLOB_HEX_BYTES ? `${head}…(BLOB 共 ${v.length} 字节)` : `${head}(BLOB ${v.length} 字节)`;
+  }
+  // 未覆盖的复杂类型（如 BFILE 对象）：给出类型名而非 "[object Object]"
+  if (typeof v === 'object') { return `(${(v as object).constructor?.name ?? 'LOB'} 类型)`; }
+  const s = String(v);
+  if (s.length > MAX_CELL_CHARS) { return `${s.slice(0, MAX_CELL_CHARS)}…(共 ${s.length} 字符)`; }
+  return s;
 }
 
 /**
@@ -283,6 +298,8 @@ function toggleSel(key){
 document.addEventListener('click', e => { if (editing && (!editing.inp || !editing.inp.contains(e.target))) { applyEdit(false); } }, true);
 function editCell(td, key, colIdx){
   if (!S.editable) { return; }
+  // 二进制列（BLOB/RAW，hex 预览展示）不可编辑——编辑 hex 文本无意义且无法写回
+  if (/blob|bfile|raw/i.test(S.columns[colIdx]?.dataType || '')) { return; }
   if (editing) { applyEdit(false); }
   const row = S.rows.find(r => r.key === key);
   if (!row || row.isNew || row.deleted) { return; }

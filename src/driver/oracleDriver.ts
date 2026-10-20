@@ -34,6 +34,10 @@ let tnsCustomPath = '';
 function loadOracledb(): OracleDB {
   if (!oracledbModule) {
     oracledbModule = require('oracledb');
+    // LOB 列不再以 Lob 流对象返回（webview postMessage 无法序列化）：
+    // CLOB/NCLOB → string；BLOB → Buffer（展示层转 hex 预览）。全局属性对 execute/executeStream 一并生效
+    oracledbModule.fetchAsString = [oracledbModule.CLOB, oracledbModule.NCLOB];
+    oracledbModule.fetchAsBuffer = [oracledbModule.BLOB];
   }
   if (configuredMode === 'thick' && !thickInited) {
     oracledbModule.initOracleClient(configuredLibDir ? { libDir: configuredLibDir } : undefined);

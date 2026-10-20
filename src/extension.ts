@@ -163,7 +163,12 @@ export async function activate(context: vscode.ExtensionContext) {
   reg('sqladmin.runScript', () => runInEditor(sessions, output, 'script', windowKinds, compileDiags));
   // 行号区执行镜头的内部命令：对指定编辑器执行单条语句（stmtText 省略 = 整篇脚本）；返回执行摘要
   reg(RUN_LENS_COMMAND, async (uriStr: string, stmtText?: string): Promise<{ executed: number; errors: string[] } | { executed: 0; errors: string[]; reason: string }> => {
-    const editor = vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === uriStr);
+    let editor = vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === uriStr);
+    if (!editor) {
+      // 布局变动瞬间（结果面板 dockBelow 移动编辑组）编辑器可能暂不在 visibleTextEditors：文档仍开着则重新显示
+      const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uriStr);
+      if (doc) { editor = await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.Active, preserveFocus: false }); }
+    }
     if (!editor) { return { executed: 0, errors: [], reason: 'editor-not-found' }; }
     const session = sessions.active(uriStr) ?? gBrowser?.activeSession() ?? sessions.all()[0];
     if (!session) { return { executed: 0, errors: [], reason: 'no-session' }; }

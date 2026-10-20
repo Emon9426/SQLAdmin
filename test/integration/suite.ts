@@ -559,6 +559,36 @@ describe('SQLAdmin 集成（真实 Oracle 实机）', function () {
     assert.strictEqual(new Set(seen).size, total, 'ROWID 跨页无重复');
   });
 
+  it('TC-24 含 CLOB/BLOB 表查询：取回可序列化值（string/Buffer），LOB 表不再“无数据”', async () => {
+    const s = api.sessions.all()[0];
+    assert.ok(s, '前置：TC-01 已建立会话');
+    const drop = async (t: string) => {
+      try { await s.driver.execute(`DROP TABLE ${t}`, {}, { preferEditable: false }); } catch { /* 不存在则忽略 */ }
+    };
+    await drop('IT_LOB_UI_T');
+    await s.driver.execute('CREATE TABLE IT_LOB_UI_T (id NUMBER PRIMARY KEY, txt CLOB, pic BLOB)', {}, { preferEditable: false });
+    await s.driver.execute('INSERT INTO IT_LOB_UI_T VALUES (1, :t, :p)',
+      { t: 'y'.repeat(2500), p: Buffer.from([0x01, 0x02, 0x03, 0x04]) }, { preferEditable: false });
+    await s.driver.commit();
+    try {
+      const r = await s.driver.execute('SELECT * FROM IT_LOB_UI_T', {}, { page: { offset: 0, limit: 10 } });
+      assert.ok(!r.error, r.error);
+      assert.strictEqual(r.rows!.length, 1);
+      // 驱动层：CLOB=string、BLOB=Buffer（webview postMessage 可序列化的前提）
+      assert.strictEqual(typeof r.rows![0][2], 'string', 'CLOB 应为 string（fetchAsString）');
+      assert.strictEqual((r.rows![0][2] as string).length, 2500);
+      assert.ok(Buffer.isBuffer(r.rows![0][3]), 'BLOB 应为 Buffer（fetchAsBuffer）');
+      assert.strictEqual((r.rows![0][3] as Buffer).toString('hex').toUpperCase(), '01020304');
+      // 经网格转换（showResults 同路径）不抛错且产生 hex 预览文本；__ROWID__ 过滤后 cells=[ID, TXT, PIC]
+      const { toGridRows } = require('../../src/ui/resultsGridHtml') as typeof import('../../src/ui/resultsGridHtml');
+      const grid = toGridRows(r, 0);
+      assert.ok(grid.rows[0].cells[1].v.includes('…(共 2500 字符)'));
+      assert.strictEqual(grid.rows[0].cells[2].v, '01020304(BLOB 4 字节)');
+    } finally {
+      await drop('IT_LOB_UI_T');
+    }
+  });
+
   after(async () => {
     if (!api || !dbAvailable) { return; }
     // 恢复被 TC-03 提交的修改（EMP 206 薪水 +111 → 还原）

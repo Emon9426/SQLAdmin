@@ -5,7 +5,7 @@
  * 注：FPS 级流畅度属实机人工验证项；此处以「DOM 行数恒为窗口大小」实证虚拟化生效。
  */
 import * as assert from 'assert';
-import { buildResultsHtml, PanelState } from '../../src/ui/resultsGridHtml';
+import { buildResultsHtml, toGridRows, MAX_CELL_CHARS, PanelState } from '../../src/ui/resultsGridHtml';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const { JSDOM, VirtualConsole } = require('jsdom') as any;
@@ -224,6 +224,76 @@ describe('resultsGrid（jsdom 实执行 · 回归）', () => {
     inp.dispatchEvent(new f.win.KeyboardEvent('keydown', { key: 'Enter' }));
     assert.ok(f.win.__posted.some((m: any) => m.type === 'cellEditError'));
     assert.ok(!f.win.__posted.some((m: any) => m.type === 'cellEdit'));
+    assert.deepStrictEqual(f.errors, []);
+  });
+});
+
+describe('resultsGrid（LOB 列处理）', () => {
+  /** 模拟驱动 fetchAsString/fetchAsBuffer 取回的行：CLOB→string、BLOB→Buffer */
+  const lobResult = () => ({
+    sql: 'SELECT * FROM IT_LOB_T', kind: 'SELECT' as const, durationMs: 5,
+    columns: [
+      { name: 'ID', dataType: 'number', nullable: true },
+      { name: 'TXT', dataType: 'clob', nullable: true },
+      { name: 'PIC', dataType: 'blob', nullable: true },
+    ],
+    rows: [
+      [1, 'x'.repeat(MAX_CELL_CHARS + 500), Buffer.from([0xde, 0xad, 0xbe, 0xef])],
+      [2, '短文本', Buffer.alloc(0)],
+      [3, null, Buffer.alloc(1024, 0xab)],
+    ],
+    rowCount: 3, truncated: false,
+  });
+
+  it('toGridRows：超长 CLOB 截断标注；BLOB → hex 预览 + 字节数；空 BLOB / NULL 各有显示', () => {
+    const { rows, originals } = toGridRows(lobResult(), 0);
+    assert.strictEqual(rows[0].cells[1].v.startsWith('x'.repeat(MAX_CELL_CHARS)), true);
+    assert.ok(rows[0].cells[1].v.includes(`…(共 ${MAX_CELL_CHARS + 500} 字符)`), '截断标注');
+    assert.strictEqual(rows[0].cells[2].v, 'DEADBEEF(BLOB 4 字节)');
+    assert.strictEqual(rows[1].cells[1].v, '短文本');
+    assert.strictEqual(rows[1].cells[2].v, '(空 BLOB)');
+    assert.ok(rows[2].cells[2].v.startsWith('AB'.repeat(256)), 'hex 预览 256 字节上限');
+    assert.ok(rows[2].cells[2].v.includes('BLOB 共 1024 字节'));
+    assert.strictEqual(rows[2].cells[1].isNull, true, 'CLOB NULL');
+    // 原始值哨兵可用于 undoCell 还原（第 3 行 TXT 为 NULL → vals[1] 哨兵；vals[2] 为 BLOB hex）
+    assert.strictEqual(originals[2].vals[1], '__SQLADMIN_NULL__');
+    assert.ok(originals[2].vals[2].startsWith('ABAB'), 'BLOB 原始值为 hex 文本');
+  });
+
+  it('二进制列（blob/RAW）双击不进入编辑；CLOB 列仍可编辑', () => {
+    const conv = toGridRows(lobResult(), 0);
+    const state = makeState(0, {
+      editable: true,
+      columns: [
+        { name: 'ID', dataType: 'number', numeric: true },
+        { name: 'TXT', dataType: 'CLOB', numeric: false },
+        { name: 'PIC', dataType: 'BLOB', numeric: false },
+      ],
+      rows: conv.rows,
+    });
+    const f = loadGrid(state);
+    viewport(f.win, 300);
+    const blobTd = f.doc.querySelector('#grid-body td[data-key="r-0"][data-col="2"]');
+    blobTd.dispatchEvent(new f.win.MouseEvent('dblclick', { bubbles: true }));
+    assert.strictEqual(blobTd.querySelector('input'), null, 'BLOB 列不得挂编辑 input');
+    const clobTd = f.doc.querySelector('#grid-body td[data-key="r-0"][data-col="1"]');
+    clobTd.dispatchEvent(new f.win.MouseEvent('dblclick', { bubbles: true }));
+    assert.ok(clobTd.querySelector('input'), 'CLOB 列可编辑');
+    assert.deepStrictEqual(f.errors, []);
+  });
+});
+
+describe('resultsGrid（压力冒烟）', () => {
+  it('5 万行：DOM 恒为窗口大小，滚动窗口平移数据正确', function () {
+    this.timeout(30000); // 5 万行 state 注入 + jsdom 解析较重
+    const f = loadGrid(makeState(50000));
+    viewport(f.win, 300);
+    f.win.renderRows();
+    assert.strictEqual(dataRows(f.doc).length, 28);
+    scrollTo(f.win, 25000 * 26); // 第 25000 行附近
+    const first = dataRows(f.doc)[0];
+    const idx = Number(first.getAttribute('data-key').slice(2));
+    assert.ok(idx >= 25000 - 40 && idx <= 25000 + 40, `窗口起点应近 25000：${idx}`);
     assert.deepStrictEqual(f.errors, []);
   });
 });

@@ -2,6 +2,24 @@
 
 所有显著变更记录于此。格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循 [Semantic Versioning](https://semver.org/spec/v2.0.0.html)。
 
+## [0.12.0] - 2026-10-20
+
+### 新增
+
+- **CLOB/BLOB 列支持（含 LOB 的表此前完全取不回数据）**：驱动全局 `fetchAsString: [CLOB, NCLOB]` + `fetchAsBuffer: [BLOB]`（node-oracledb 全局属性，对 execute 与 executeStream 一并生效）——LOB 不再以流对象返回，webview postMessage 可正常序列化
+- **BLOB/RAW 十六进制预览**：网格展示前 256 字节大写 hex + 总字节数标注（`DEADBEEF…(BLOB 共 1024 字节)`，空 BLOB 显示 `(空 BLOB)`）；超长 CLOB/VARCHAR 截断为前 2000 字符 + `…(共 N 字符)` 标注（全量经导出获取）；未覆盖复杂类型（如 BFILE）显示类型名而非 `[object Object]`
+- **LOB 压力验证**（test:oracle）：5 万行表深翻页（OFFSET 4.5 万）每页 60–92ms；500 行 × (8KB CLOB + 2KB BLOB) 全量取回 47ms、堆内存平稳
+
+### 变更
+
+- 二进制列（BLOB/RAW/BFILE）双击不进入编辑（hex 文本编辑无意义且无法写回）；CLOB 列仍可编辑（字符串 UPDATE 隐式转换）
+- 流式导出「全部行」：BLOB/RAW 行值导出为 hex 文本（CSV/JSON 等文本格式无二进制标准表示）
+- 镜头命令 `runStatementIn` 的编辑器查找增加 textDocuments 兜底：结果面板 dockBelow 移动编辑组的布局瞬间不再报 `editor-not-found`（TC-22 偶发抖动根治）
+
+### 测试
+
+- 单测 117（新增 3：toGridRows LOB 转换/截断/hex、jsdom 二进制列编辑拦截与 CLOB 可编辑、5 万行压力冒烟）；实库新增 ORA-18..21（CLOB/BLOB 取回 + 网格 hex、executeStream LOB 导出、5 万行分页压力、500 行 LOB 压力）；集成新增 TC-24（含 LOB 表查询端到端——驱动层 string/Buffer + 网格层 hex/截断）；117 单测 + 21 实库 + 25 集成全绿
+
 ## [0.11.0] - 2026-10-20
 
 ### 新增

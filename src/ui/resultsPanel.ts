@@ -374,7 +374,10 @@ export class ResultsPanel {
         if (!sql) { vscode.window.showErrorMessage('SQLAdmin: 无法重查（原始语句不可用）'); return; }
         const batch: number = vscode.workspace.getConfiguration('sqladmin').get('export.batchSize') ?? 5000;
         await session.driver.executeStream(sql, {}, batch, async (rows) => {
-          for (const row of rows) { await writer.writeRow(row); }
+          // BLOB/RAW（fetchAsBuffer）导出为 hex 文本（CSV/JSON 等文本格式无二进制标准表示）
+          for (const row of rows) {
+            await writer.writeRow(row.map((v) => (typeof Buffer !== 'undefined' && Buffer.isBuffer(v) ? v.toString('hex').toUpperCase() : v)));
+          }
         });
       }
       const n = await writer.close();

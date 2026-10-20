@@ -17,6 +17,7 @@
 import * as assert from 'assert';
 import { OracleDriver } from '../../src/driver/oracleDriver';
 import { newConnectionConfig, RowChange } from '../../src/driver/types';
+import { toGridRows } from '../../src/ui/resultsGridHtml';
 import { HR_SEED, sysCreateUserSql, sysGrantsSql } from '../fixtures/oracleSeed';
 
 // oracledb 6.x 未随包发布类型声明，与 src/driver/oracleDriver.ts 一致采用 require
@@ -315,6 +316,129 @@ const ENABLED = process.env.SQLADMIN_ORA_ENABLED === '1' || process.env.SQLADMIN
       assert.ok(!plain.error, plain.error);
     } finally {
       d.serverMajor = real;
+    }
+  });
+
+  /* ---------------- LOB（CLOB/BLOB）取回与导出 + 压力 ---------------- */
+
+  /** 含 LOB 列的表（ORA-18..21 共用；幂等重建，ORA-21 用毕清理） */
+  async function rebuildLobTable(): Promise<void> {
+    const c = await oracledb.getConnection({ user: TEST_USER, password: PASSWORD, connectString: CONN });
+    try {
+      try { await c.execute('DROP TABLE IT_LOB_T'); } catch (e) { if (!/ORA-00942/.test(String((e as Error).message))) { throw e; } }
+      await c.execute('CREATE TABLE IT_LOB_T (id NUMBER PRIMARY KEY, txt CLOB, pic BLOB)');
+      await c.execute("INSERT INTO IT_LOB_T VALUES (1, :t, :p)", {
+        t: 'x'.repeat(3000), p: Buffer.from([0xde, 0xad, 0xbe, 0xef]),
+      }, { autoCommit: true });
+      await c.execute('INSERT INTO IT_LOB_T VALUES (2, :t, :p)', { t: '短文本', p: Buffer.alloc(0) }, { autoCommit: true });
+      await c.execute('INSERT INTO IT_LOB_T VALUES (3, :t, :p)', { t: null, p: Buffer.alloc(1024, 0xab) }, { autoCommit: true });
+    } finally {
+      await c.close();
+    }
+  }
+
+  it('ORA-18 CLOB/BLOB 取回：fetchAsString/fetchAsBuffer 生效（webview 可序列化）+ 网格 hex/截断', async () => {
+    await rebuildLobTable();
+    const r = await driver.execute('SELECT * FROM IT_LOB_T ORDER BY ID', {}, { page: { offset: 0, limit: 10 } });
+    assert.ok(!r.error, r.error);
+    // 驱动层：CLOB 已是 string、BLOB 已是 Buffer（不再是 Lob 流对象）
+    assert.strictEqual(typeof r.rows![0][2], 'string', 'CLOB → string');
+    assert.strictEqual((r.rows![0][2] as string).length, 3000);
+    assert.ok(Buffer.isBuffer(r.rows![0][3]), 'BLOB → Buffer');
+    assert.strictEqual((r.rows![0][3] as Buffer).toString('hex').toUpperCase(), 'DEADBEEF');
+    // 网格层（toGridRows，__ROWID__ 已过滤：cells = [ID, TXT, PIC]）：hex 预览 + 超长截断
+    const cells = toGridRows(r, 0).rows;
+    assert.ok(cells[0].cells[1].v.includes(`…(共 3000 字符)`));
+    assert.strictEqual(cells[0].cells[1].v.length < 3000, true, 'CLOB 截断为预览长度');
+    assert.strictEqual(cells[0].cells[2].v, 'DEADBEEF(BLOB 4 字节)');
+    assert.ok(cells[2].cells[2].v.includes('BLOB 共 1024 字节'));
+    assert.strictEqual(cells[2].cells[1].isNull, true, 'CLOB NULL 列');
+  });
+
+  it('ORA-19 executeStream 导出：含 LOB 表全量流式取回（CLOB string / BLOB Buffer）', async () => {
+    let clobCount = 0; let blobCount = 0; let total = 0;
+    const n = await driver.executeStream('SELECT * FROM IT_LOB_T ORDER BY ID', {}, 2, async (rows) => {
+      for (const row of rows) {
+        total++;
+        // executeStream 不注入 __ROWID__：[ID, TXT, PIC]；NULL 也是合法取回（可序列化）
+        if (row[1] === null || typeof row[1] === 'string') { clobCount++; }
+        if (row[2] === null || Buffer.isBuffer(row[2])) { blobCount++; }
+      }
+    });
+    assert.strictEqual(n, 3);
+    assert.strictEqual(total, 3);
+    assert.strictEqual(clobCount, 3, 'CLOB 全部为 string（可被导出 writer 处理）');
+    assert.strictEqual(blobCount, 3, 'BLOB 全部为 Buffer（exportFlow 已转 hex）');
+  });
+
+  it('ORA-20 分页压力：5 万行表造数 + 深翻页（OFFSET 4.5 万）正确且每页耗时可接受', async () => {
+    const c = await oracledb.getConnection({ user: TEST_USER, password: PASSWORD, connectString: CONN });
+    try {
+      try { await c.execute('DROP TABLE IT_BIG_T'); } catch (e) { if (!/ORA-00942/.test(String((e as Error).message))) { throw e; } }
+      await c.execute('CREATE TABLE IT_BIG_T (id NUMBER PRIMARY KEY, pad VARCHAR2(100))');
+      const t0 = Date.now();
+      for (let base = 0; base < 50000; base += 10000) {
+        const binds = Array.from({ length: 10000 }, (_, i) => [base + i + 1, `ROW-${String(base + i + 1).padStart(6, '0')}-${'x'.repeat(80)}`]);
+        await c.executeMany('INSERT INTO IT_BIG_T VALUES (:1, :2)', binds);
+      }
+      await c.commit();
+      console.log(`[ORA-20] 5 万行造数 ${Date.now() - t0}ms`);
+    } finally {
+      await c.close().catch(() => undefined);
+    }
+    try {
+      for (const [offset, expectFirst] of [[0, 1], [15000, 15001], [45000, 45001]] as const) {
+        const q0 = Date.now();
+        const r = await driver.execute('SELECT ID, PAD FROM IT_BIG_T ORDER BY ID', {}, { page: { offset, limit: 5000 } });
+        const dt = Date.now() - q0;
+        console.log(`[ORA-20] offset=${offset} → ${r.rows!.length} 行 ${dt}ms`);
+        assert.ok(!r.error, r.error);
+        assert.strictEqual(r.rows!.length, 5000);
+        // 简单单表 → ROWID 注入：[0]=__ROWID__, [1]=ID(number), [2]=PAD
+        assert.strictEqual(r.rows![0][1], expectFirst, `深翻页首行 ID 应为 ${expectFirst}`);
+        assert.strictEqual(r.rows![0][2], `ROW-${String(expectFirst).padStart(6, '0')}-${'x'.repeat(80)}`);
+        assert.strictEqual(dt < 20000, true, `单页耗时异常：${dt}ms`);
+      }
+      // 末页取不满 → truncated=false（45500 起 5 万 - 45500 = 4500 行）
+      const last = await driver.execute('SELECT ID, PAD FROM IT_BIG_T ORDER BY ID', {}, { page: { offset: 45500, limit: 5000 } });
+      assert.strictEqual(last.rows!.length, 4500);
+      assert.strictEqual(last.truncated, false);
+    } finally {
+      const c2 = await oracledb.getConnection({ user: TEST_USER, password: PASSWORD, connectString: CONN });
+      await c2.execute('DROP TABLE IT_BIG_T');
+      await c2.close();
+    }
+  });
+
+  it('ORA-21 LOB 压力：500 行 × 8KB CLOB + 2KB BLOB 全量取回，内容正确且耗时可接受', async () => {
+    const c = await oracledb.getConnection({ user: TEST_USER, password: PASSWORD, connectString: CONN });
+    try {
+      await c.execute('DELETE IT_LOB_T');
+      const txt8k = 'A'.repeat(8192);
+      const pic2k = Buffer.alloc(2048, 0x5a);
+      const binds = Array.from({ length: 500 }, (_, i) => [100 + i, txt8k, pic2k]);
+      await c.executeMany('INSERT INTO IT_LOB_T VALUES (:1, :2, :3)', binds);
+      await c.commit();
+    } finally {
+      await c.close().catch(() => undefined);
+    }
+    try {
+      const memBefore = Math.round(process.memoryUsage().heapUsed / 1048576);
+      const t0 = Date.now();
+      const r = await driver.execute('SELECT * FROM IT_LOB_T ORDER BY ID', {}, { maxRows: 1000 });
+      const dt = Date.now() - t0;
+      const memAfter = Math.round(process.memoryUsage().heapUsed / 1048576);
+      console.log(`[ORA-21] 500 行 LOB（8KB CLOB + 2KB BLOB/行）取回 ${dt}ms，heap ${memBefore}→${memAfter}MB`);
+      assert.ok(!r.error, r.error);
+      assert.strictEqual(r.rows!.length, 500);
+      assert.strictEqual((r.rows![0][2] as string).length, 8192, 'CLOB 全长取回（截断仅发生在显示层）');
+      assert.ok(Buffer.isBuffer(r.rows![0][3]) && (r.rows![0][3] as Buffer).length === 2048);
+      assert.strictEqual((r.rows![499][2] as string).length, 8192, '末行 CLOB 完整');
+      assert.strictEqual(dt < 60000, true, `LOB 批量取回耗时异常：${dt}ms`);
+    } finally {
+      const c2 = await oracledb.getConnection({ user: TEST_USER, password: PASSWORD, connectString: CONN });
+      await c2.execute('DROP TABLE IT_LOB_T');
+      await c2.close();
     }
   });
 });
