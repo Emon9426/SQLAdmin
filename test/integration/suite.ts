@@ -531,6 +531,34 @@ describe('SQLAdmin 集成（真实 Oracle 实机）', function () {
     }
   });
 
+  it('TC-23 大表分批取数：page 模式翻页 + ROWID 可编辑注入（F2-04）', async () => {
+    const s = api.sessions.all()[0];
+    assert.ok(s, '前置：TC-01 已建立会话');
+    const total = Number((await s.driver.execute('SELECT COUNT(*) FROM EMPLOYEES', {}, { preferEditable: false })).rows![0][0]);
+    assert.ok(total > 0, `EMPLOYEES 应有数据：${total}`);
+
+    // 首批 + 续批：驱动注入 ORDER BY "__ROWID__"（物理序稳定），拼接应还原全表且 ROWID 无重复
+    const first = await s.driver.execute('SELECT * FROM EMPLOYEES', {}, { page: { offset: 0, limit: 5 } });
+    assert.ok(!first.error, first.error);
+    assert.strictEqual(first.editable!.table, 'EMPLOYEES', '分页下仍可编辑定位');
+    assert.strictEqual(first.columns![0].name, '__ROWID__');
+    assert.strictEqual(first.rows!.length, 5);
+    assert.strictEqual(first.truncated, true, '总数 > 5 → 截断可续批');
+
+    const seen: string[] = [...(first.rows ?? []).map((r: unknown[]) => String(r[0]))];
+    let offset = first.rows!.length;
+    let truncated = !!first.truncated;
+    while (truncated) {
+      const next = await s.driver.execute('SELECT * FROM EMPLOYEES', {}, { page: { offset, limit: 5 } });
+      assert.ok(!next.error, next.error);
+      seen.push(...(next.rows ?? []).map((r: unknown[]) => String(r[0])));
+      offset += next.rows!.length;
+      truncated = !!next.truncated;
+    }
+    assert.strictEqual(seen.length, total, `翻页拼接应等于 COUNT(*)：${seen.length} vs ${total}`);
+    assert.strictEqual(new Set(seen).size, total, 'ROWID 跨页无重复');
+  });
+
   after(async () => {
     if (!api || !dbAvailable) { return; }
     // 恢复被 TC-03 提交的修改（EMP 206 薪水 +111 → 还原）

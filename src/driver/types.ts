@@ -110,6 +110,11 @@ export interface ExecuteOptions {
   maxRows?: number;
   /** 需要可编辑结果时，驱动按需注入 ROWID（仅简单单表查询） */
   preferEditable?: boolean;
+  /**
+   * 无状态分页（F2-04 大表分批取数）：OFFSET/FETCH 每批一条新查询，不占游标。
+   * 仅对 SELECT 生效；驱动多取 1 行以精确判定 truncated。
+   */
+  page?: { offset: number; limit: number };
 }
 
 /** 行级变更（F3-05..08） */

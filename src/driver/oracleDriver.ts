@@ -147,11 +147,36 @@ export function rewriteEditableSelect(sql: string, defaultSchema: string): { sql
   };
 }
 
+/**
+ * 无状态分页改写（F2-04 大表分批取数）：OFFSET/FETCH 每批一条新查询，不占游标。
+ * - 可编辑（简单单表）：先注入 __ROWID__ 投影；无顶层 ORDER BY 时补 ORDER BY "__ROWID__"
+ *   （ROWID 即物理序，稳定且通常免额外排序）；
+ * - 只读（JOIN/聚合等）：SELECT * FROM (<sql>) 包装（列名与投影原样保留），翻页稳定性依赖服务端行序；
+ * - 已有顶层 ORDER BY：原样保留排序，仅追加 OFFSET。
+ *   （ORDER BY 检测为宽松正则，子查询内 ORDER BY 的误判会退化为"依赖服务端行序"，与只读分支一致）
+ * 注：OFFSET/FETCH 需 Oracle 12c+（execute 内按 serverMajor 拦截）。
+ */
+export function buildPagedSql(
+  sql: string, defaultSchema: string, offset: number, limit: number, preferEditable = true,
+): { sql: string; binds: Record<string, number>; editable?: { schema: string; table: string; rowIdColumn: string } } {
+  const body = sql.trim().replace(/;+\s*$/, '');
+  const rewritten = preferEditable ? rewriteEditableSelect(body, defaultSchema) : undefined;
+  let result = rewritten ? rewritten.sql : body;
+  if (!/\border\s+by\b/i.test(body)) {
+    result = rewritten ? `${result} ORDER BY "__ROWID__"` : `SELECT * FROM (${result}) sqladmin_page`;
+  }
+  result += ` OFFSET :sqladmin_off ROWS FETCH NEXT :sqladmin_lim ROWS ONLY`;
+  // 注：bind 名不可以下划线开头——node-oracledb thin 的占位符扫描器不识别 :__xxx（NJS-098）
+  return { sql: result, binds: { sqladmin_off: offset, sqladmin_lim: limit }, editable: rewritten?.editable };
+}
+
 export class OracleDriver implements IDbDriver {
   readonly capabilities = CAPS;
   readonly config: ConnectionConfig;
   currentSchema = '';
   private conn: OracleConnection | undefined;
+  /** 服务器主版本（connect 时探测；V$VERSION 不可读时按 19 乐观处理）——用于拦截 11g 的分页请求 */
+  private serverMajor = 19;
 
   constructor(cfg: ConnectionConfig) {
     this.config = cfg;
@@ -180,6 +205,13 @@ export class OracleDriver implements IDbDriver {
     }
     const schemaRes = await this.conn.execute('SELECT SYS_CONTEXT(\'USERENV\', \'CURRENT_SCHEMA\') FROM DUAL', [], { outFormat: oracledb.OUT_FORMAT_ARRAY });
     this.currentSchema = String(schemaRes.rows[0][0]).toUpperCase();
+    try {
+      const ver = await this.conn.execute(
+        'SELECT REGEXP_SUBSTR(BANNER, \'\\d+\', 1, 1) FROM V$VERSION WHERE ROWNUM = 1', [],
+        { outFormat: oracledb.OUT_FORMAT_ARRAY },
+      );
+      this.serverMajor = parseInt(String(ver.rows[0]?.[0] ?? ''), 10) || 19;
+    } catch { /* V$VERSION 无权限等：不阻断连接，按 12c+ 处理 */ }
     await this.conn.execute('BEGIN DBMS_OUTPUT.ENABLE(NULL); END;', [], {});
   }
 
@@ -217,18 +249,35 @@ export class OracleDriver implements IDbDriver {
     const conn = this.conn;
     if (!conn) { return { sql, kind: 'OTHER', durationMs: 0, error: 'ORA-03114: 未连接' }; }
     const kind = this.classify(sql);
+    // 无状态分页（F2-04）：仅 SELECT 生效；11g 无 OFFSET/FETCH，提前拦截给出定向指引
+    const page = kind === 'SELECT' ? opts.page : undefined;
+    if (page && this.serverMajor < 12) {
+      return {
+        sql, kind, durationMs: 0,
+        error: `ORA-00933: 续批分页需 Oracle 12c+（当前 ${this.serverMajor}）——请用结果面板「导出 → 全部行」获取全量`,
+      };
+    }
     try {
       let execSql = sql;
+      let execBinds = binds ?? {};
       let editable: QueryResult['editable'];
-      if (kind === 'SELECT' && opts.preferEditable !== false && this.capabilities.editableResults) {
+      if (page) {
+        // FETCH NEXT 在服务端限行，探测行需在 SQL 里就多取 1（lim = limit+1），客户端再截回 limit
+        const paged = buildPagedSql(sql, this.currentSchema, page.offset, page.limit + 1,
+          opts.preferEditable !== false && this.capabilities.editableResults);
+        execSql = paged.sql;
+        editable = paged.editable;
+        execBinds = { ...execBinds, ...paged.binds };
+      } else if (kind === 'SELECT' && opts.preferEditable !== false && this.capabilities.editableResults) {
         const rewritten = rewriteEditableSelect(sql, this.currentSchema);
         if (rewritten) {
           execSql = rewritten.sql;
           editable = rewritten.editable;
         }
       }
-      const maxRows = kind === 'SELECT' ? (opts.maxRows ?? 500) : undefined;
-      const res = await conn.execute(execSql, binds ?? {}, {
+      // 分页路径按探测窗口取行（limit+2 ≥ 服务端返回的 limit+1），截回 limit 并精确判定截断
+      const maxRows = kind === 'SELECT' ? (page ? page.limit + 2 : (opts.maxRows ?? 500)) : undefined;
+      const res = await conn.execute(execSql, execBinds, {
         outFormat: oracledb.OUT_FORMAT_ARRAY,
         autoCommit: false,
         ...(maxRows !== undefined ? { maxRows } : {}),
@@ -241,13 +290,20 @@ export class OracleDriver implements IDbDriver {
           dataType: m.dbTypeCanonical ?? String(m.dbTypeName ?? ''),
           nullable: m.nullable ?? true,
         }));
-        const rows: unknown[][] = res.rows ?? [];
-        // 注：truncated 为近似值（恰好等于 maxRows 且无更多行时会误报），
-        // UI 提示“导出全部行可获取全量”在两种情况下都是正确建议
+        let rows: unknown[][] = res.rows ?? [];
+        let truncated: boolean | undefined;
+        if (page) {
+          truncated = rows.length > page.limit;
+          if (truncated) { rows = rows.slice(0, page.limit); }
+        } else {
+          // 注：truncated 为近似值（恰好等于 maxRows 且无更多行时会误报），
+          // UI 提示“导出全部行可获取全量”在两种情况下都是正确建议
+          truncated = rows.length >= (opts.maxRows ?? 500);
+        }
         return {
           sql, kind, durationMs, columns, rows,
           rowCount: rows.length,
-          truncated: rows.length >= (opts.maxRows ?? 500),
+          truncated,
           editable, dbmsOutput: out,
         };
       }

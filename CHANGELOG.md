@@ -2,6 +2,24 @@
 
 所有显著变更记录于此。格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循 [Semantic Versioning](https://semver.org/spec/v2.0.0.html)。
 
+## [0.11.0] - 2026-10-20
+
+### 新增
+
+- **大表分批取数 + 虚拟滚动网格（F2-04）**：结果网格不再一次性取全量——首屏按 `sqladmin.defaultFetchRows` 拉取首批，滚动接近底部自动续批（OFFSET/FETCH 无状态分页，不占游标）；自研虚拟滚动（固定行高 26px + 可视窗口渲染 + spacer 撑高），10 万行已加载滚动 DOM 恒定为窗口大小；底部 footer「⬇ 继续获取」手动兜底 + 「已达加载上限」提示（上限 `sqladmin.results.maxLoadedRows`，默认 10 万，全量走流式导出）；续批下 ROWID 注入仍生效（简单单表结果可继续编辑）
+- 驱动分页原语：`ExecuteOptions.page: { offset, limit }`（Oracle 12c+ OFFSET/FETCH；服务端多取 1 行精确判定 truncated，消除"恰好取满"误报；11g 返回定向指引）；复杂 SQL（JOIN/聚合）经子查询包装分页，列名与只读语义保留
+- 新设置：`sqladmin.results.maxLoadedRows`（默认 100000）、`sqladmin.results.autoFetchMore`（默认 true）
+
+### 变更
+
+- **结果面板 webview 抽出纯函数层 `resultsGridHtml.ts`**（零 vscode 依赖，与 objectBrowserHtml 同规范），ResultsPanel 薄壳化；这是 jsdom 真渲染测试的前提（此前结果面板无任何测试）
+- SQL 窗口/表数据/Command 窗口的执行入口统一走分页模式；**重跑与续批现携带原绑定变量**（此前 reload 丢失 binds）
+- 修复：筛选输入后输入框被重建清空、取消编辑后 input 残留、append 错误不显示错误条、`state` 增量消息丢失滚动位置
+
+### 测试
+
+- 单测 114（新增 20：paging·分页改写纯函数 6 + resultsGrid·jsdom 实执行 14——虚拟化 DOM 行数恒定、触底续批与防重入、上限停止、排序/筛选/编辑回归、1 万行冒烟；清除 out/ 中引用已删 Mock 驱动的 17 个陈旧产物）；实库 ORA-14..17（分页拼接无重复遗漏、truncated 精确化、复杂 SQL 包装、11g 拦截）；集成新增 TC-23（page 模式翻页 + ROWID 可编辑端到端）；114 单测 + 17 实库 + 24 集成全绿
+
 ## [0.10.0] - 2026-10-17
 
 ### 新增

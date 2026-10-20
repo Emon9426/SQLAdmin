@@ -2,7 +2,7 @@
   "name": "sqladmin",
   "displayName": "SQLAdmin — Oracle Database Tools",
   "description": "Oracle database development toolkit for VS Code: connect, run SQL, edit results with commit/rollback, export, browse objects (SQL Developer-style), with PostgreSQL-ready driver abstraction.",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "publisher": "EmonZhang3438",
   "license": "Apache-2.0",
   "icon": "media/icon.png",
@@ -213,8 +213,7 @@
         "contents": "尚未创建数据库连接。\n[新建连接](command:sqladmin.addConnection)\n要了解 SQLAdmin 功能，请查看 README。"
       }
     ],
-    "menus": {
-    },
+    "menus": {},
     "languages": [
       {
         "id": "sqladmin-sql",
@@ -223,8 +222,20 @@
           "SQL"
         ],
         "extensions": [
-          ".sql", ".prc", ".fnc", ".pkh", ".pkb", ".trg",
-          ".typ", ".tyb", ".tps", ".tpb", ".vw", ".seq", ".spb", ".sps"
+          ".sql",
+          ".prc",
+          ".fnc",
+          ".pkh",
+          ".pkb",
+          ".trg",
+          ".typ",
+          ".tyb",
+          ".tps",
+          ".tpb",
+          ".vw",
+          ".seq",
+          ".spb",
+          ".sps"
         ],
         "configuration": "./language/plsql.language-configuration.json"
       }
@@ -248,6 +259,16 @@
           "type": "string",
           "default": "(NULL)",
           "description": "结果网格中 NULL 的显示文本"
+        },
+        "sqladmin.results.maxLoadedRows": {
+          "type": "number",
+          "default": 100000,
+          "description": "结果网格累计加载行数上限：达到后停止自动续批（滚动取数），可通过「导出 → 全部行」流式获取全量"
+        },
+        "sqladmin.results.autoFetchMore": {
+          "type": "boolean",
+          "default": true,
+          "description": "网格滚动接近底部时自动续批拉取下一批（F2-04）；关闭后仅可通过底部「继续获取」按钮手动拉取"
         },
         "sqladmin.export.batchSize": {
           "type": "number",

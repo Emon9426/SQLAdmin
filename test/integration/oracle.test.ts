@@ -246,4 +246,75 @@ const ENABLED = process.env.SQLADMIN_ORA_ENABLED === '1' || process.env.SQLADMIN
     assert.ok(r.error, '应返回错误');
     assert.ok(/ORA-00942/.test(r.error!), `错误码不符：${r.error}`);
   });
+
+  it('ORA-14 无状态分页：OFFSET/FETCH 翻页拼接无重复无遗漏，ROWID 定位保留可编辑（对应 TC-23）', async () => {
+    // 可编辑分页：驱动注入 ORDER BY "__ROWID__"（物理序稳定），跨页拼接应还原全表
+    const pages: unknown[][] = [];
+    let truncated = true;
+    for (let off = 0; truncated; off += 4) {
+      const r = await driver.execute('SELECT * FROM EMPLOYEES', {}, { page: { offset: off, limit: 4 } });
+      assert.ok(!r.error, r.error);
+      assert.strictEqual(r.editable!.table, 'EMPLOYEES', '分页下 ROWID 注入仍生效（可编辑）');
+      assert.strictEqual(r.columns![0].name, '__ROWID__');
+      pages.push(...(r.rows ?? []));
+      truncated = !!r.truncated;
+    }
+    assert.strictEqual(pages.length, 14, 'HR.EMPLOYEES 全表 14 行');
+    const rowIds = new Set(pages.map((r) => String(r[0])));
+    assert.strictEqual(rowIds.size, 14, 'ROWID 跨页无重复');
+  });
+
+  it('ORA-15 分页 truncated 精确化：limit+1 判定消除"恰好取满"误报', async () => {
+    // 14 行表：offset=10 恰好剩 4 行，limit=4 取满 → 无更多行，truncated 必须 false（旧 maxRows 逻辑会误报）
+    const exact = await driver.execute('SELECT * FROM EMPLOYEES', {}, { page: { offset: 10, limit: 4 } });
+    assert.ok(!exact.error, exact.error);
+    assert.strictEqual(exact.rows!.length, 4);
+    assert.strictEqual(exact.truncated, false, '恰好取满且无更多行 → 不截断');
+    const more = await driver.execute('SELECT * FROM EMPLOYEES', {}, { page: { offset: 10, limit: 3 } });
+    assert.strictEqual(more.rows!.length, 3);
+    assert.strictEqual(more.truncated, true, '取不满 → 截断');
+  });
+
+  it('ORA-16 复杂 SQL 分页：子查询包装执行成功、列名保留、只读；用户 ORDER BY 保留', async () => {
+    const join = await driver.execute(
+      'SELECT e.LAST_NAME, d.DEPARTMENT_NAME FROM EMPLOYEES e JOIN DEPARTMENTS d ON e.DEPARTMENT_ID = d.DEPARTMENT_ID',
+      {}, { page: { offset: 0, limit: 5 } },
+    );
+    assert.ok(!join.error, join.error);
+    assert.deepStrictEqual(join.columns!.map((c) => c.name), ['LAST_NAME', 'DEPARTMENT_NAME'], '包装后列名保留');
+    assert.strictEqual(join.rows!.length, 5);
+    assert.strictEqual(join.editable, undefined, 'JOIN 结果只读');
+
+    const agg = await driver.execute(
+      'SELECT DEPARTMENT_ID, COUNT(*) CNT FROM EMPLOYEES GROUP BY DEPARTMENT_ID',
+      {}, { page: { offset: 0, limit: 2 } },
+    );
+    assert.ok(!agg.error, agg.error);
+    assert.strictEqual(agg.rows!.length, 2);
+
+    // 用户已有 ORDER BY：不注入 ORDER BY "__ROWID__"，排序保留在 OFFSET 之前
+    const ordered = await driver.execute(
+      'SELECT LAST_NAME, SALARY FROM EMPLOYEES ORDER BY SALARY DESC', {}, { page: { offset: 0, limit: 1 } },
+    );
+    assert.ok(!ordered.error, ordered.error);
+    assert.strictEqual(ordered.rows![0][1], 'King', 'ORDER BY SALARY DESC 首行 LAST_NAME=King（[0] 为 __ROWID__）');
+    assert.strictEqual(ordered.rows![0][2], 24000, 'SALARY 列（__ROWID__ 注入后第 3 列）应为最高薪 24000');
+    assert.strictEqual(ordered.rows!.length, 1);
+  });
+
+  it('ORA-17 11g 拦截：serverMajor<12 时 page 请求返回定向指引而非裸 ORA-00933', async () => {
+    const d = driver as unknown as { serverMajor: number };
+    const real = d.serverMajor;
+    d.serverMajor = 11; // 测试 hack：模拟 thick 连 11g（探测值不可用真库复现）
+    try {
+      const r = await driver.execute('SELECT * FROM EMPLOYEES', {}, { page: { offset: 0, limit: 10 } });
+      assert.ok(r.error, '应返回错误');
+      assert.ok(/12c\+/.test(r.error!), `应含版本指引：${r.error}`);
+      // 非 page 路径不受版本拦截影响
+      const plain = await driver.execute('SELECT COUNT(*) FROM EMPLOYEES', {}, { maxRows: 10 });
+      assert.ok(!plain.error, plain.error);
+    } finally {
+      d.serverMajor = real;
+    }
+  });
 });

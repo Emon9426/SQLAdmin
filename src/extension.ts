@@ -239,11 +239,13 @@ export async function activate(context: vscode.ExtensionContext) {
     const session = sessions.sessionsOfConnection(node.connectionId)[0];
     if (!session) { vscode.window.showErrorMessage('SQLAdmin: 会话已断开'); return; }
     const sql = `SELECT * FROM ${ref.schema}.${ref.name}`;
-    const res = await session.driver.execute(sql, {}, { maxRows: fetchRows() });
+    const pageSize = fetchRows();
+    const reload = async () => session.driver.execute(sql, {}, { page: { offset: 0, limit: pageSize } });
+    const res = await reload();
     const panelKey = `data:${ref.schema}.${ref.name}`;
-    const panel = ResultsPanel.forKey(panelKey, session.id, sessions,
-      async () => (await session.driver.execute(sql, {}, { maxRows: fetchRows() })));
-    panel.setReloadContext(async () => (await session.driver.execute(sql, {}, { maxRows: fetchRows() })), sql);
+    const panel = ResultsPanel.forKey(panelKey, session.id, sessions, reload);
+    panel.setReloadContext(reload, sql);
+    panel.setPageContext({ sql, binds: {}, pageSize });
     await panel.showResults([res], []);
   });
   reg('sqladmin.viewDdl', async (node) => {
@@ -382,6 +384,7 @@ async function runCommandWindow(editor: vscode.TextEditor, session: SessionInfo,
   const logs: string[] = [];
   const results: import('./driver/types').QueryResult[] = [];
   let cancelled = false;
+  let lastSelectCtx: { sql: string; binds: Record<string, unknown> } | undefined;
   for (const c of cmds) {
     if (cancelled) { break; }
     if (c.kind === 'describe') {
@@ -406,7 +409,7 @@ async function runCommandWindow(editor: vscode.TextEditor, session: SessionInfo,
     }
     if (binds.length > 0 && !cancelled) { bindValueCache.set(session.id, { ...cached, ...values }); }
     if (cancelled) { break; }
-    const res = await session.driver.execute(stmt, values, { maxRows: fetchRows() });
+    const res = await session.driver.execute(stmt, values, { page: { offset: 0, limit: fetchRows() } });
     results.push(res);
     if (res.error) {
       logs.push(`✗ ${res.error}`);
@@ -415,6 +418,7 @@ async function runCommandWindow(editor: vscode.TextEditor, session: SessionInfo,
         break;
       }
     } else if (res.kind === 'SELECT') {
+      lastSelectCtx = { sql: stmt, binds: values };
       logs.push(`✓ ${res.kind} · ${res.rows?.length ?? 0} 行 · ${res.durationMs} ms`);
     } else {
       logs.push(`✓ ${res.kind} · ${res.message ?? ''} · ${res.durationMs} ms`);
@@ -424,6 +428,9 @@ async function runCommandWindow(editor: vscode.TextEditor, session: SessionInfo,
   output.appendLine(`[${session.connectionName}] COMMAND ${logs.length} 条输出（${editor.document.uri.toString()}）`);
   const panel = ResultsPanel.forKey(editor.document.uri.toString(), session.id, sessions, async () => undefined);
   panel.setReloadContext(async () => undefined, '');
+  panel.setPageContext(lastSelectCtx
+    ? { sql: lastSelectCtx.sql, binds: lastSelectCtx.binds, pageSize: fetchRows() }
+    : undefined);
   await panel.showResults(results, logs);
 }
 
@@ -569,6 +576,7 @@ async function runSqlStatements(editor: vscode.TextEditor, session: SessionInfo,
   const results: import('./driver/types').QueryResult[] = [];
   const logs: string[] = [];
   let stopOnError = true;
+  let lastSelectCtx: { sql: string; binds: Record<string, unknown> } | undefined;
 
   for (const stmt of statements) {
     const lineNo = text.slice(0, stmt.startOffset).split('\n').length;
@@ -588,7 +596,7 @@ async function runSqlStatements(editor: vscode.TextEditor, session: SessionInfo,
     }
     if (binds.length > 0) { bindValueCache.set(session.id, { ...cached, ...values }); }
 
-    const res = await driver.execute(stmt.text, values, { maxRows });
+    const res = await driver.execute(stmt.text, values, { page: { offset: 0, limit: maxRows } });
     results.push(res);
     if (res.error) {
       logs.push(`✗ 语句 ${logs.length + 1} (第 ${lineNo} 行): ${res.error}`);
@@ -600,6 +608,7 @@ async function runSqlStatements(editor: vscode.TextEditor, session: SessionInfo,
       }
       if (stopOnError) { break; }
     } else if (res.kind === 'SELECT') {
+      lastSelectCtx = { sql: stmt.text, binds: values };
       logs.push(`✓ 语句 ${logs.length + 1} (第 ${lineNo} 行): ${res.kind} · ${res.rows?.length ?? 0} 行 · ${res.durationMs} ms`);
     } else {
       logs.push(`✓ 语句 ${logs.length + 1} (第 ${lineNo} 行): ${res.kind} · ${res.message ?? ''} · ${res.durationMs} ms`);
@@ -608,17 +617,20 @@ async function runSqlStatements(editor: vscode.TextEditor, session: SessionInfo,
     output.appendLine(`[${session.connectionName}] ${res.error ? '✗' : '✓'} ${stmt.text.slice(0, 80)} (${Date.now() - t0}ms)`);
   }
 
+  // 重跑/续批均带原绑定变量（此前重跑丢失 binds）
   const reloadFn = async () => {
-    const lastSelect = [...results].reverse().find((r) => r.kind === 'SELECT' && !r.error);
-    if (!lastSelect) { return undefined; }
-    return driver.execute(lastSelect.sql, {}, { maxRows });
+    if (!lastSelectCtx) { return undefined; }
+    return driver.execute(lastSelectCtx.sql, lastSelectCtx.binds, { page: { offset: 0, limit: maxRows } });
   };
   if (summary) {
     summary.executed = results.filter((r) => !r.error).length;
     summary.errors = results.filter((r) => r.error).map((r) => r.error ?? 'unknown');
   }
   const panel = ResultsPanel.forKey(panelKey, session.id, sessions, reloadFn);
-  panel.setReloadContext(reloadFn, [...results].reverse().find((r) => r.kind === 'SELECT')?.sql ?? '');
+  panel.setReloadContext(reloadFn, lastSelectCtx?.sql ?? '');
+  panel.setPageContext(lastSelectCtx
+    ? { sql: lastSelectCtx.sql, binds: lastSelectCtx.binds, pageSize: maxRows }
+    : undefined);
   await panel.showResults(results, logs);
   const errs = results.filter((r) => r.error);
   if (errs.length > 0) {
