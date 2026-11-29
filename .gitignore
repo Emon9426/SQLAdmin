@@ -24,3 +24,7 @@ Thumbs.db
 
 # 编辑器个人配置（保留项目级 .vscode 推荐配置时请按需调整）
 .idea/
+
+# ZCode 会话产物不入库，只保留可复用的工作流定义
+.zcode/*
+!.zcode/workflows/
