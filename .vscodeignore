@@ -12,5 +12,6 @@ tsconfig.json
 media/make-icon.ps1
 .github/**
 .zcode/**
+.qoder/**
 .gitignore
 npm-debug.log*
