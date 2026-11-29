@@ -4,17 +4,20 @@
 import * as vscode from 'vscode';
 import { ConnectionConfig, newConnectionConfig, ConnectionType, DbObjectRef } from './driver/types';
 import { registerDriver } from './driver/registry';
-import { OracleDriver, configureOracleMode } from './driver/oracleDriver';
-import { MockDriver, resetMockDatabase } from './driver/mockDriver';
+import { OracleDriver, configureOracleMode, configureTnsCustomPath } from './driver/oracleDriver';
 import { ConnectionStore } from './ui/connectionStore';
-import { SessionManager } from './sessions/sessionManager';
-import { ConnectionsTree } from './ui/connectionsTree';
+import { SessionManager, SessionInfo } from './sessions/sessionManager';
+import { ObjectBrowserView } from './ui/objectBrowserView';
 import { ResultsPanel } from './ui/resultsPanel';
 import { DdlContentProvider, DDL_SCHEME, ddlUri } from './ui/ddlProvider';
 import { StatusBar } from './ui/statusbar';
+import { ConnectionForm } from './ui/connectionForm';
+import { WindowKind, windowKindForUri, WINDOW_TEMPLATES } from './ui/windowKinds';
+import { deriveConnectionName } from './ui/objectBrowserState';
 import { CompletionProvider, SqlFormatProvider } from './providers/sqlProviders';
+import { RunLensProvider, RUN_LENS_COMMAND, runLensKindFactory } from './providers/runLens';
 import { splitSql, statementAt, extractBinds } from './core/splitter';
-import { loadTnsAliases } from './core/tns';
+import { splitCommandBuffer, describeTableText } from './core/sqlplus';
 
 export async function activate(context: vscode.ExtensionContext) {
   const output = vscode.window.createOutputChannel('SQLAdmin');
@@ -23,25 +26,47 @@ export async function activate(context: vscode.ExtensionContext) {
 
   // 驱动注册（F7-01）
   registerDriver('oracle', (cfg) => new OracleDriver(cfg));
-  registerDriver('mock', (cfg) => new MockDriver(cfg));
   registerDriver('postgres', () => {
-    throw new Error('PostgreSQL 支持预留中（计划 v1.0，M5）——当前版本提供 Oracle 与 Mock 演示连接');
+    throw new Error('PostgreSQL 支持预留中（计划 v1.0，M5）——当前版本提供 Oracle 连接');
   });
   const oracleCfg = vscode.workspace.getConfiguration('sqladmin.oracle');
   configureOracleMode(
     oracleCfg.get('mode') === 'thick' ? 'thick' : 'thin',
     oracleCfg.get('clientLibDir') || undefined,
   );
+  configureTnsCustomPath(vscode.workspace.getConfiguration('sqladmin.tns').get('customPath') ?? '');
 
   const store = new ConnectionStore(context);
   const sessions = new SessionManager(store);
-  const tree = new ConnectionsTree(store, sessions);
+  const objectBrowser = new ObjectBrowserView(store, sessions, {
+    connect: async (cfg) => ensureSession(sessions, cfg, undefined),
+    newWindow: (kind) => executeNewWindow(kind),
+  });
+  context.subscriptions.push(vscode.window.registerWebviewViewProvider(ObjectBrowserView.viewId, objectBrowser));
+  /** 兼容既有调用点：tree.refresh() 转发到对象浏览器刷新 */
+  const tree = { refresh: () => objectBrowser.refresh() };
+
+  /** 新建窗口的会话解析：对象浏览器活动连接 → 任一已连接 → 引导建连接（全程无 QuickPick） */
+  const sessionForNewWindow = (): SessionInfo | undefined => {
+    const session = objectBrowser.activeSession() ?? sessions.all()[0];
+    if (!session) {
+      vscode.window.showInformationMessage('SQLAdmin: 请先连接数据库（对象浏览器中选择连接并「连接」，或先创建连接）');
+      void vscode.commands.executeCommand('sqladmin.addConnection');
+      return undefined;
+    }
+    return session;
+  };
+  const executeNewWindow = (kind: WindowKind) => {
+    const session = sessionForNewWindow();
+    if (!session) { return undefined; }
+    return openTypedWindowWith(kind, session);
+  };
   gStore = store;
   gTree = tree;
+  gBrowser = objectBrowser;
   const statusBar = new StatusBar(sessions);
   const completion = new CompletionProvider(sessions);
   context.subscriptions.push(
-    vscode.window.registerTreeDataProvider('sqladmin.connections', tree),
     vscode.workspace.registerTextDocumentContentProvider(DDL_SCHEME, new DdlContentProvider(sessions)),
     statusBar,
     vscode.languages.registerCompletionItemProvider(['sqladmin-sql', 'sql'], completion, '.', ' '),
@@ -59,20 +84,11 @@ export async function activate(context: vscode.ExtensionContext) {
 
   /* ---------------- 连接管理（F1） ---------------- */
 
-  reg('sqladmin.addConnection', () => connectionWizard(store, sessions, tree));
-  reg('sqladmin.createDemoConnection', async () => {
-    const existing = (await store.list()).find((c) => c.type === 'mock');
-    const cfg = existing ?? newConnectionConfig({
-      name: '演示数据库 (Mock HR)', type: 'mock', username: 'HR',
-    });
-    if (!existing) { await store.save({ ...cfg, password: 'demo', savePassword: true }); }
-    await ensureSession(sessions, cfg, tree);
-    vscode.window.showInformationMessage('SQLAdmin: 演示连接就绪（内存 HR 示例库：EMPLOYEES 14 行 / DEPARTMENTS 6 行）');
-    await vscode.commands.executeCommand('sqladmin.newWorksheet');
-  });
+  reg('sqladmin.addConnection', () => ConnectionForm.open(store, tree));
   reg('sqladmin.editConnection', (node) => {
     const cfg = node?.kind === 'connection' ? node.cfg : undefined;
-    return cfg ? connectionWizard(store, sessions, tree, cfg) : undefined;
+    if (cfg) { ConnectionForm.open(store, tree, cfg); }
+    return undefined;
   });
   reg('sqladmin.duplicateConnection', async (node) => {
     if (node?.kind !== 'connection') { return; }
@@ -115,7 +131,7 @@ export async function activate(context: vscode.ExtensionContext) {
   /* ---------------- 工作台与执行（F2） ---------------- */
 
   reg('sqladmin.newWorksheet', async () => {
-    const session = await pickSessionInteractive(sessions);
+    const session = sessionForNewWindow();
     if (!session) { return; }
     const doc = await vscode.workspace.openTextDocument({ language: 'sqladmin-sql', content: '-- SQLAdmin 工作台 · Ctrl+Enter 执行当前语句 / Ctrl+Shift+Enter 执行脚本\n' });
     const editor = await vscode.window.showTextDocument(doc, { preview: false });
@@ -124,8 +140,50 @@ export async function activate(context: vscode.ExtensionContext) {
     output.appendLine(`新建工作台 ${doc.uri.toString()} → 会话 ${session.id}`);
   });
 
-  reg('sqladmin.runStatement', () => runInEditor(sessions, output, 'statement'));
-  reg('sqladmin.runScript', () => runInEditor(sessions, output, 'script'));
+  const windowKinds = new Map<string, WindowKind>();
+  const compileDiags = vscode.languages.createDiagnosticCollection('sqladmin-compile');
+  context.subscriptions.push(compileDiags);
+  // 行号区执行镜头（SQL 窗口/.sql 文件：▶ 执行 / ▶▶ 执行全部）
+  context.subscriptions.push(vscode.languages.registerCodeLensProvider(
+    'sqladmin-sql', new RunLensProvider(runLensKindFactory(windowKinds)),
+  ));
+  const openTypedWindowWith = async (kind: WindowKind, session: SessionInfo) => {
+    const doc = await vscode.workspace.openTextDocument({ language: 'sqladmin-sql', content: WINDOW_TEMPLATES[kind] });
+    await vscode.window.showTextDocument(doc, { preview: false });
+    windowKinds.set(doc.uri.toString(), kind);
+    sessions.bindEditor(session.id, doc.uri.toString());
+    output.appendLine(`新建${kind} 窗口 ${doc.uri.toString()} → 会话 ${session.id}`);
+    return doc;
+  };
+  reg('sqladmin.newTestWindow', () => executeNewWindow('test'));
+  reg('sqladmin.newExplainWindow', () => executeNewWindow('explain'));
+  reg('sqladmin.newProgramWindow', () => executeNewWindow('program'));
+
+  reg('sqladmin.runStatement', () => runInEditor(sessions, output, 'statement', windowKinds, compileDiags));
+  reg('sqladmin.runScript', () => runInEditor(sessions, output, 'script', windowKinds, compileDiags));
+  // 行号区执行镜头的内部命令：对指定编辑器执行单条语句（stmtText 省略 = 整篇脚本）；返回执行摘要
+  reg(RUN_LENS_COMMAND, async (uriStr: string, stmtText?: string): Promise<{ executed: number; errors: string[] } | { executed: 0; errors: string[]; reason: string }> => {
+    let editor = vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === uriStr);
+    if (!editor) {
+      // 布局变动瞬间（结果面板 dockBelow 移动编辑组）编辑器可能暂不在 visibleTextEditors：文档仍开着则重新显示
+      const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uriStr);
+      if (doc) { editor = await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.Active, preserveFocus: false }); }
+    }
+    if (!editor) { return { executed: 0, errors: [], reason: 'editor-not-found' }; }
+    const session = sessions.active(uriStr) ?? gBrowser?.activeSession() ?? sessions.all()[0];
+    if (!session) { return { executed: 0, errors: [], reason: 'no-session' }; }
+    let statements: Array<{ text: string; startOffset: number }>;
+    if (stmtText === undefined) {
+      statements = splitSql(editor.document.getText())
+        .filter((s) => s.text.replace(/--[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '').trim().length > 0);
+      if (statements.length === 0) { return { executed: 0, errors: [], reason: 'no-statements' }; }
+    } else {
+      statements = [{ text: stmtText, startOffset: 0 }];
+    }
+    const summary = { executed: 0, errors: [] as string[] };
+    await runSqlStatements(editor, session, sessions, output, statements, summary);
+    return summary;
+  });
 
   /* ---------------- 事务（F3-09） ---------------- */
 
@@ -186,11 +244,13 @@ export async function activate(context: vscode.ExtensionContext) {
     const session = sessions.sessionsOfConnection(node.connectionId)[0];
     if (!session) { vscode.window.showErrorMessage('SQLAdmin: 会话已断开'); return; }
     const sql = `SELECT * FROM ${ref.schema}.${ref.name}`;
-    const res = await session.driver.execute(sql, {}, { maxRows: fetchRows() });
+    const pageSize = fetchRows();
+    const reload = async () => session.driver.execute(sql, {}, { page: { offset: 0, limit: pageSize } });
+    const res = await reload();
     const panelKey = `data:${ref.schema}.${ref.name}`;
-    const panel = ResultsPanel.forKey(panelKey, session.id, sessions,
-      async () => (await session.driver.execute(sql, {}, { maxRows: fetchRows() })));
-    panel.setReloadContext(async () => (await session.driver.execute(sql, {}, { maxRows: fetchRows() })), sql);
+    const panel = ResultsPanel.forKey(panelKey, session.id, sessions, reload);
+    panel.setReloadContext(reload, sql);
+    panel.setPageContext({ sql, binds: {}, pageSize });
     await panel.showResults([res], []);
   });
   reg('sqladmin.viewDdl', async (node) => {
@@ -235,8 +295,8 @@ export async function activate(context: vscode.ExtensionContext) {
 
   // 测试/演示 API（集成测试使用）
   const api = {
-    sessions, store, tree, output,
-    resetMock: () => resetMockDatabase(),
+    sessions, store, tree, output, windowKinds, objectBrowser,
+    openTypedWindowWith,
     createSessionFor: async (cfg: ConnectionConfig) => ensureSession(sessions, cfg, tree),
   };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -251,7 +311,8 @@ export function deactivate(): void {
 /* ======================= 辅助函数 ======================= */
 
 let gStore: ConnectionStore;
-let gTree: ConnectionsTree;
+let gTree: { refresh(): void };
+let gBrowser: { activeSession(): SessionInfo | undefined } | undefined;
 
 function fetchRows(): number {
   return vscode.workspace.getConfiguration('sqladmin').get('defaultFetchRows') ?? 500;
@@ -269,7 +330,7 @@ async function pickConnection(store: ConnectionStore): Promise<ConnectionConfig 
   return sel?.cfg;
 }
 
-async function ensureSession(sessions: SessionManager, cfg: ConnectionConfig, tree: ConnectionsTree | undefined) {
+async function ensureSession(sessions: SessionManager, cfg: ConnectionConfig, tree: { refresh(): void } | undefined) {
   const existing = sessions.sessionsOfConnection(cfg.id);
   if (existing.length > 0) { return existing[0]; }
   try {
@@ -283,31 +344,182 @@ async function ensureSession(sessions: SessionManager, cfg: ConnectionConfig, tr
   }
 }
 
-async function pickSessionInteractive(sessions: SessionManager) {
-  const live = sessions.all();
-  const livePicks = live.map((s) => ({
-    label: `${s.connectionName} · ${s.driver.currentSchema}`,
-    description: `会话 ${s.id}（已连接）`,
-    session: s,
-  }));
-  const connPicks = (await gStore.list()).map((c) => ({ label: c.name, description: c.type, conn: c }));
-  const all = [...livePicks, ...connPicks];
-  if (all.length === 0) {
-    vscode.window.showInformationMessage('SQLAdmin: 请先创建连接');
-    await vscode.commands.executeCommand('sqladmin.addConnection');
-    return undefined;
+/** 取执行文本：有非空选区时仅取选中部分（选区执行），否则整篇 */
+function executableText(editor: vscode.TextEditor): { text: string; baseOffset: number } {
+  if (editor.selection && !editor.selection.isEmpty) {
+    return { text: editor.document.getText(editor.selection), baseOffset: editor.document.offsetAt(editor.selection.start) };
   }
-  const sel = all.length === 1 ? all[0] : await vscode.window.showQuickPick(all, { placeHolder: '选择数据库会话' });
-  if (!sel) { return undefined; }
-  if ('session' in sel) { return sel.session; }
-  return ensureSession(sessions, sel.conn, undefined);
+  return { text: editor.document.getText(), baseOffset: 0 };
+}
+
+/** Test/Debug 窗口语义：执行 PL/SQL 块（有选区时仅执行选中块），:绑定变量 询问值，DBMS_OUTPUT 随结果面板回收 */
+async function runTestWindow(editor: vscode.TextEditor, session: SessionInfo, sessions: SessionManager, output: vscode.OutputChannel): Promise<void> {
+  const text = executableText(editor).text.trim();
+  if (!text) { vscode.window.showInformationMessage('SQLAdmin: Test 窗口为空（或未选中代码）'); return; }
+  const binds = extractBinds(text);
+  const values: Record<string, unknown> = {};
+  const cached = bindValueCache.get(session.id) ?? {};
+  for (const b of binds) {
+    const input = await vscode.window.showInputBox({ prompt: `Test 窗口绑定变量 :${b}`, value: String(cached[b] ?? ''), ignoreFocusOut: true });
+    if (input === undefined) { vscode.window.showInformationMessage('SQLAdmin: 已取消执行（绑定变量未赋值）'); return; }
+    values[b] = input === '' ? null : (isNaN(Number(input)) ? input : Number(input));
+  }
+  if (binds.length > 0) { bindValueCache.set(session.id, { ...cached, ...values }); }
+  const t0 = Date.now();
+  const res = await session.driver.execute(text, values, { maxRows: fetchRows() });
+  const logs: string[] = [];
+  if (res.error) {
+    logs.push(`✗ ${res.error}`);
+    if (isConnectionError(res.error)) { await sessions.handleConnectionError(session.id, res.error); }
+  } else {
+    logs.push(`✓ PL/SQL 块执行完成 · ${res.durationMs} ms`);
+  }
+  if (res.dbmsOutput?.length) { logs.push(...res.dbmsOutput.map((l: string) => `DBMS_OUTPUT: ${l}`)); }
+  output.appendLine(`[${session.connectionName}] TEST ${res.error ? '✗' : '✓'} (${Date.now() - t0}ms)`);
+  const panel = ResultsPanel.forKey(editor.document.uri.toString(), session.id, sessions, async () => undefined);
+  panel.setReloadContext(async () => undefined, '');
+  await panel.showResults([], logs);
+}
+
+/** Command 窗口语义：SQL*Plus 风格整缓冲执行——DESC/EXEC 命令翻译，其余语句顺序执行（有选区时仅执行选中部分） */
+async function runCommandWindow(editor: vscode.TextEditor, session: SessionInfo, sessions: SessionManager, output: vscode.OutputChannel): Promise<void> {
+  const text = executableText(editor).text;
+  const cmds = splitCommandBuffer(text);
+  if (cmds.length === 0) { vscode.window.showInformationMessage('SQLAdmin: Command 窗口为空（或仅注释）'); return; }
+  const logs: string[] = [];
+  const results: import('./driver/types').QueryResult[] = [];
+  let cancelled = false;
+  let lastSelectCtx: { sql: string; binds: Record<string, unknown> } | undefined;
+  for (const c of cmds) {
+    if (cancelled) { break; }
+    if (c.kind === 'describe') {
+      try {
+        const target = (c.owner ? `${c.owner}.` : '') + c.object;
+        const { columns } = await session.driver.describeTable(c.owner ?? session.driver.currentSchema, c.object);
+        logs.push(describeTableText(target, columns));
+      } catch (e: any) {
+        logs.push(`✗ DESC 失败: ${e.message ?? String(e)}`);
+      }
+      continue;
+    }
+    const stmt = c.kind === 'exec' ? `BEGIN\n  ${c.stmt};\nEND;` : c.sql;
+    // 绑定变量（与 SQL/Test 窗口同缓存）
+    const binds = extractBinds(stmt);
+    const values: Record<string, unknown> = {};
+    const cached = bindValueCache.get(session.id) ?? {};
+    for (const b of binds) {
+      const input = await vscode.window.showInputBox({ prompt: `Command 窗口绑定变量 :${b}`, value: String(cached[b] ?? ''), ignoreFocusOut: true });
+      if (input === undefined) { logs.push(`✗ 已取消（:${b} 未赋值）`); cancelled = true; break; }
+      values[b] = input === '' ? null : (isNaN(Number(input)) ? input : Number(input));
+    }
+    if (binds.length > 0 && !cancelled) { bindValueCache.set(session.id, { ...cached, ...values }); }
+    if (cancelled) { break; }
+    const res = await session.driver.execute(stmt, values, { page: { offset: 0, limit: fetchRows() } });
+    results.push(res);
+    if (res.error) {
+      logs.push(`✗ ${res.error}`);
+      if (isConnectionError(res.error)) {
+        await sessions.handleConnectionError(session.id, res.error);
+        break;
+      }
+    } else if (res.kind === 'SELECT') {
+      lastSelectCtx = { sql: stmt, binds: values };
+      logs.push(`✓ ${res.kind} · ${res.rows?.length ?? 0} 行 · ${res.durationMs} ms`);
+    } else {
+      logs.push(`✓ ${res.kind} · ${res.message ?? ''} · ${res.durationMs} ms`);
+    }
+    if (res.dbmsOutput?.length) { logs.push(...res.dbmsOutput.map((l: string) => `DBMS_OUTPUT: ${l}`)); }
+  }
+  output.appendLine(`[${session.connectionName}] COMMAND ${logs.length} 条输出（${editor.document.uri.toString()}）`);
+  const panel = ResultsPanel.forKey(editor.document.uri.toString(), session.id, sessions, async () => undefined);
+  panel.setReloadContext(async () => undefined, '');
+  panel.setPageContext(lastSelectCtx
+    ? { sql: lastSelectCtx.sql, binds: lastSelectCtx.binds, pageSize: fetchRows() }
+    : undefined);
+  await panel.showResults(results, logs);
+}
+
+/** 执行计划窗口：EXPLAIN PLAN + DBMS_XPLAN，只读文档并排展示（估算计划） */
+async function runExplainWindow(editor: vscode.TextEditor, session: SessionInfo, output: vscode.OutputChannel): Promise<void> {
+  if (!session.driver.capabilities.supportsExplainPlan) {
+    vscode.window.showInformationMessage('SQLAdmin: 当前驱动不支持执行计划——请使用 Oracle 连接');
+    return;
+  }
+  const doc = editor.document;
+  const text = doc.getText();
+  const stmt = (editor.selection && !editor.selection.isEmpty)
+    ? doc.getText(editor.selection)
+    : statementAt(text, doc.offsetAt(editor.selection.active))?.text;
+  if (!stmt) { vscode.window.showInformationMessage('SQLAdmin: 光标处未找到语句'); return; }
+  const clean = stmt.trim().replace(/;+\s*$/, '');
+  const explain = await session.driver.execute(`EXPLAIN PLAN FOR ${clean}`, {}, { preferEditable: false });
+  if (explain.error) { vscode.window.showErrorMessage(`SQLAdmin: ${explain.error}`); return; }
+  const plan = await session.driver.execute(
+    `SELECT PLAN_TABLE_OUTPUT FROM TABLE(DBMS_XPLAN.DISPLAY(NULL, NULL, 'TYPICAL'))`,
+    {}, { preferEditable: false, maxRows: 1000 },
+  );
+  if (plan.error) { vscode.window.showErrorMessage(`SQLAdmin: ${plan.error}`); return; }
+  const planText = (plan.rows ?? []).map((r) => String(r[0] ?? '')).join('\n');
+  const content = `-- 执行计划（EXPLAIN PLAN · 优化器估算，非实际运行统计）\n-- 语句: ${clean.replace(/\s+/g, ' ').slice(0, 160)}\n\n${planText}\n`;
+  const show = await vscode.workspace.openTextDocument({ language: 'sqladmin-sql', content });
+  await vscode.window.showTextDocument(show, { viewColumn: vscode.ViewColumn.Beside, preview: true });
+  output.appendLine(`[${session.connectionName}] EXPLAIN PLAN ✓ (${(plan.rows ?? []).length} 行计划)`);
+}
+
+/** 程序窗口：整文件编译（CREATE OR REPLACE...），失败按 USER_ERRORS 行号标红诊断 */
+async function runProgramWindow(editor: vscode.TextEditor, session: SessionInfo, output: vscode.OutputChannel,
+  compileDiags?: vscode.DiagnosticCollection): Promise<void> {
+  const doc = editor.document;
+  const text = doc.getText().trim();
+  if (!text) { vscode.window.showInformationMessage('SQLAdmin: 程序窗口为空'); return; }
+  const res = await session.driver.execute(text, {}, { preferEditable: false });
+  const uri = doc.uri;
+  const fileName = uri.path.split('/').pop() ?? uri.toString();
+  // 注意：带编译错误的 CREATE OR REPLACE 在 OCI 层可能"成功"（对象 INVALID、错误仅在 USER_ERRORS），
+  // 因此无论 execute 是否报错都必须查 USER_ERRORS 判定编译结果
+  const errs = await session.driver.execute(
+    `SELECT name, type, line, position, SUBSTR(text, 1, 400) FROM user_errors ORDER BY sequence`,
+    {}, { preferEditable: false, maxRows: 200 },
+  );
+  const errRows = (errs.rows ?? []) as unknown[][];
+  if (!res.error && errRows.length === 0) {
+    compileDiags?.set(uri, []);
+    const okLogs = [`✓ 编译成功（${fileName}） · ${res.durationMs} ms`];
+    if (res.dbmsOutput?.length) { okLogs.push(...res.dbmsOutput.map((l) => `DBMS_OUTPUT: ${l}`)); }
+    output.appendLine(`[${session.connectionName}] COMPILE ✓ ${fileName}`);
+    vscode.window.showInformationMessage(`SQLAdmin: ✓ 编译成功（${fileName}）`);
+    return;
+  }
+  // 失败：USER_ERRORS 提供行/列号（诊断标红数据源）
+  const diags: vscode.Diagnostic[] = [];
+  const logs: string[] = res.error ? [`✗ ${res.error}`] : ['✗ 编译错误（对象状态 INVALID）'];
+  if (!errs.error) {
+    for (const row of errRows) {
+      const [name, type, line, pos, msg] = row as [string, string, number, number, string];
+      const message = String(msg ?? '').trim();
+      logs.push(`${type} ${name} · 第 ${line} 行第 ${pos} 列: ${message}`);
+      const l = Math.min(Math.max(0, Number(line) - 1), doc.lineCount - 1);
+      const c = Math.max(0, Number(pos) - 1);
+      const lineText = doc.lineAt(l).text;
+      diags.push(new vscode.Diagnostic(
+        new vscode.Range(l, Math.min(c, lineText.length), l, Math.max(c + 1, lineText.length)),
+        message, vscode.DiagnosticSeverity.Error,
+      ));
+    }
+  }
+  compileDiags?.set(uri, diags);
+  output.appendLine(`[${session.connectionName}] COMPILE ✗ ${fileName}（${diags.length} 处错误）`);
+  for (const l of logs) { output.appendLine(`  ${l}`); }
+  vscode.window.showErrorMessage(`SQLAdmin: 编译失败（${diags.length} 处错误，已按行号标红——查看「问题」面板或编辑器红色波浪线）`);
 }
 
 async function pickActiveSession(sessions: SessionManager) {
   const key = vscode.window.activeTextEditor?.document.uri.toString();
-  const active = sessions.active(key);
+  const active = sessions.active(key) ?? gBrowser?.activeSession() ?? sessions.all()[0];
   if (active) { return active; }
-  return pickSessionInteractive(sessions);
+  vscode.window.showInformationMessage('SQLAdmin: 无可用数据库连接——请先在对象浏览器中连接，或创建新连接');
+  void vscode.commands.executeCommand('sqladmin.addConnection');
+  return undefined;
 }
 
 const bindValueCache = new Map<string, Record<string, unknown>>();
@@ -317,19 +529,28 @@ function isConnectionError(message: string): boolean {
   return /ORA-(0311[0-9]|1254[0-9]|1257[0-9]|12170|28547)|NJS-\d+|connection\s+(terminat|closed|reset)|not\s+connected/i.test(message);
 }
 
-async function runInEditor(sessions: SessionManager, output: vscode.OutputChannel, mode: 'statement' | 'script'): Promise<void> {
+async function runInEditor(sessions: SessionManager, output: vscode.OutputChannel, mode: 'statement' | 'script',
+  windowKinds?: ReadonlyMap<string, WindowKind>, compileDiags?: vscode.DiagnosticCollection): Promise<void> {
   const editor = vscode.window.activeTextEditor;
-  if (!editor) { vscode.window.showInformationMessage('SQLAdmin: 请先打开 SQL 工作台'); return; }
+  if (!editor) { vscode.window.showInformationMessage('SQLAdmin: 请先打开 SQL 窗口/文件'); return; }
   const session = await pickActiveSession(sessions);
   if (!session) { return; }
   const doc = editor.document;
   const text = doc.getText();
   const panelKey = doc.uri.toString();
+  const kind = windowKindForUri(panelKey, windowKinds);
+  if (kind === 'test' || kind === 'debug') { return runTestWindow(editor, session, sessions, output); }
+  if (kind === 'command') { return runCommandWindow(editor, session, sessions, output); }
+  if (kind === 'explain') { return runExplainWindow(editor, session, output); }
+  if (kind === 'program') { return runProgramWindow(editor, session, output, compileDiags); }
 
   let statements: { text: string; startOffset: number }[];
+  let baseOffset = 0; // 选区执行时语句偏移相对选区起点，行号需加上起点换算
   if (mode === 'statement') {
     if (editor.selection && !editor.selection.isEmpty) {
-      statements = [{ text: doc.getText(editor.selection), startOffset: doc.offsetAt(editor.selection.start) }];
+      // 选区执行：只执行选中代码
+      statements = [{ text: doc.getText(editor.selection), startOffset: 0 }];
+      baseOffset = doc.offsetAt(editor.selection.start);
     } else {
       const offset = doc.offsetAt(editor.selection.active);
       const stmt = statementAt(text, offset);
@@ -337,15 +558,30 @@ async function runInEditor(sessions: SessionManager, output: vscode.OutputChanne
       statements = [stmt];
     }
   } else {
-    statements = splitSql(text).filter((s) => s.text.replace(/--[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '').trim().length > 0);
+    // 脚本执行：有选区时仅按脚本语义执行选中部分
+    const scriptText = (editor.selection && !editor.selection.isEmpty) ? doc.getText(editor.selection) : text;
+    if (editor.selection && !editor.selection.isEmpty) { baseOffset = doc.offsetAt(editor.selection.start); }
+    statements = splitSql(scriptText).filter((s) => s.text.replace(/--[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '').trim().length > 0);
     if (statements.length === 0) { vscode.window.showInformationMessage('SQLAdmin: 未发现可执行语句'); return; }
   }
+  return runSqlStatements(editor, session, sessions, output, statements.map((s) => ({ ...s, startOffset: baseOffset + s.startOffset })));
+}
 
+/**
+ * 语句执行核心：绑定变量询问 → 顺序执行 → 结果面板（下方分栏）展示。
+ * 供 runInEditor（语句/脚本/选区）与行号区执行镜头（runStatementIn）复用；
+ * statements 的 startOffset 须为文档绝对偏移（供行号提示）。
+ */
+async function runSqlStatements(editor: vscode.TextEditor, session: SessionInfo, sessions: SessionManager, output: vscode.OutputChannel,
+  statements: Array<{ text: string; startOffset: number }>, summary?: { executed: number; errors: string[] }): Promise<void> {
+  const text = editor.document.getText();
+  const panelKey = editor.document.uri.toString();
   const driver = session.driver;
   const maxRows = fetchRows();
   const results: import('./driver/types').QueryResult[] = [];
   const logs: string[] = [];
   let stopOnError = true;
+  let lastSelectCtx: { sql: string; binds: Record<string, unknown> } | undefined;
 
   for (const stmt of statements) {
     const lineNo = text.slice(0, stmt.startOffset).split('\n').length;
@@ -365,7 +601,7 @@ async function runInEditor(sessions: SessionManager, output: vscode.OutputChanne
     }
     if (binds.length > 0) { bindValueCache.set(session.id, { ...cached, ...values }); }
 
-    const res = await driver.execute(stmt.text, values, { maxRows });
+    const res = await driver.execute(stmt.text, values, { page: { offset: 0, limit: maxRows } });
     results.push(res);
     if (res.error) {
       logs.push(`✗ 语句 ${logs.length + 1} (第 ${lineNo} 行): ${res.error}`);
@@ -377,21 +613,29 @@ async function runInEditor(sessions: SessionManager, output: vscode.OutputChanne
       }
       if (stopOnError) { break; }
     } else if (res.kind === 'SELECT') {
+      lastSelectCtx = { sql: stmt.text, binds: values };
       logs.push(`✓ 语句 ${logs.length + 1} (第 ${lineNo} 行): ${res.kind} · ${res.rows?.length ?? 0} 行 · ${res.durationMs} ms`);
     } else {
       logs.push(`✓ 语句 ${logs.length + 1} (第 ${lineNo} 行): ${res.kind} · ${res.message ?? ''} · ${res.durationMs} ms`);
     }
-    if (res.dbmsOutput?.length) { logs.push(...res.dbmsOutput.map((l) => `DBMS_OUTPUT: ${l}`)); }
+    if (res.dbmsOutput?.length) { logs.push(...res.dbmsOutput.map((l: string) => `DBMS_OUTPUT: ${l}`)); }
     output.appendLine(`[${session.connectionName}] ${res.error ? '✗' : '✓'} ${stmt.text.slice(0, 80)} (${Date.now() - t0}ms)`);
   }
 
+  // 重跑/续批均带原绑定变量（此前重跑丢失 binds）
   const reloadFn = async () => {
-    const lastSelect = [...results].reverse().find((r) => r.kind === 'SELECT' && !r.error);
-    if (!lastSelect) { return undefined; }
-    return driver.execute(lastSelect.sql, {}, { maxRows });
+    if (!lastSelectCtx) { return undefined; }
+    return driver.execute(lastSelectCtx.sql, lastSelectCtx.binds, { page: { offset: 0, limit: maxRows } });
   };
+  if (summary) {
+    summary.executed = results.filter((r) => !r.error).length;
+    summary.errors = results.filter((r) => r.error).map((r) => r.error ?? 'unknown');
+  }
   const panel = ResultsPanel.forKey(panelKey, session.id, sessions, reloadFn);
-  panel.setReloadContext(reloadFn, [...results].reverse().find((r) => r.kind === 'SELECT')?.sql ?? '');
+  panel.setReloadContext(reloadFn, lastSelectCtx?.sql ?? '');
+  panel.setPageContext(lastSelectCtx
+    ? { sql: lastSelectCtx.sql, binds: lastSelectCtx.binds, pageSize: maxRows }
+    : undefined);
   await panel.showResults(results, logs);
   const errs = results.filter((r) => r.error);
   if (errs.length > 0) {
@@ -409,136 +653,4 @@ function refreshAllResults(sessions: SessionManager): void {
 
 /* ---------------- 连接向导（F1-01/03/05） ---------------- */
 
-async function connectionWizard(store: ConnectionStore, sessions: SessionManager, tree: ConnectionsTree, edit?: ConnectionConfig): Promise<void> {
-  const cfg = edit ? { ...edit } : newConnectionConfig();
 
-  // 1. 连接类型
-  const typePick = await vscode.window.showQuickPick([
-    { label: 'Oracle Database', value: 'oracle' as ConnectionType },
-    { label: 'Mock 演示数据库（无需 Oracle，内置 HR 示例库）', value: 'mock' as ConnectionType },
-    { label: 'PostgreSQL（预留，v1.0 支持）', value: 'postgres' as ConnectionType, picked: false, disabled: true } as vscode.QuickPickItem & { value: ConnectionType; disabled?: boolean },
-  ], { placeHolder: '连接类型', ignoreFocusOut: true });
-  if (!typePick) { return; }
-  if ((typePick as { disabled?: boolean }).disabled) {
-    vscode.window.showInformationMessage('SQLAdmin: PostgreSQL 支持预留中（F7-02），将在 v1.0 提供');
-    return;
-  }
-  cfg.type = typePick.value;
-
-  // 2. 名称
-  const name = await vscode.window.showInputBox({ prompt: '连接名称', value: cfg.name, ignoreFocusOut: true });
-  if (name === undefined) { return; }
-  cfg.name = name.trim() || 'New Connection';
-
-  // 3. 寻址模式（F1-05：基本 / TNS 别名 / 连接串）
-  if (cfg.type === 'oracle') {
-    const modePick = await vscode.window.showQuickPick([
-      { label: '基本（主机 / 端口 / 服务名）', value: 'basic' },
-      { label: 'TNS 别名（解析本机 tnsnames.ora）', value: 'tns' },
-      { label: '连接串（Easy Connect / 完整描述符）', value: 'connstring' },
-    ], { placeHolder: '连接模式', ignoreFocusOut: true });
-    if (!modePick) { return; }
-    cfg.mode = modePick.value as ConnectionConfig['mode'];
-
-    if (cfg.mode === 'basic') {
-      const host = await vscode.window.showInputBox({ prompt: '主机名', value: cfg.host || 'localhost', ignoreFocusOut: true });
-      if (host === undefined) { return; }
-      const port = await vscode.window.showInputBox({ prompt: '端口', value: String(cfg.port || 1521), ignoreFocusOut: true });
-      if (port === undefined) { return; }
-      const svc = await vscode.window.showInputBox({ prompt: '服务名（如 XEPDB1）', value: cfg.serviceName, ignoreFocusOut: true });
-      if (svc === undefined) { return; }
-      cfg.host = host.trim(); cfg.port = Number(port) || 1521; cfg.serviceName = svc.trim();
-    } else if (cfg.mode === 'tns') {
-      const tnsCustom: string = vscode.workspace.getConfiguration('sqladmin.tns').get('customPath') ?? cfg.tnsFile;
-      const tns = loadTnsAliases(tnsCustom);
-      if (tns.error) {
-        vscode.window.showWarningMessage(`SQLAdmin: ${tns.error}`);
-        const manual = await vscode.window.showInputBox({ prompt: '手动输入 tnsnames.ora 路径（留空跳过）', value: cfg.tnsFile, ignoreFocusOut: true });
-        if (manual === undefined) { return; }
-        cfg.tnsFile = manual.trim();
-        const retry = loadTnsAliases(cfg.tnsFile);
-        if (retry.error) { vscode.window.showErrorMessage(`SQLAdmin: ${retry.error}`); return; }
-        return tnsPick(retry, cfg, store, sessions, tree);
-      }
-      return tnsPick(tns, cfg, store, sessions, tree);
-    } else {
-      const cs = await vscode.window.showInputBox({
-        prompt: '连接串（Easy Connect 如 host:1521/service 或完整连接描述符）',
-        value: cfg.connectString, ignoreFocusOut: true,
-      });
-      if (cs === undefined) { return; }
-      cfg.connectString = cs.trim();
-    }
-  }
-
-  return credentialSteps(cfg, store, sessions, tree);
-}
-
-async function tnsPick(tns: ReturnType<typeof loadTnsAliases>, cfg: ConnectionConfig, store: ConnectionStore, sessions: SessionManager, tree: ConnectionsTree): Promise<void> {
-  const items = tns.entries.flatMap((e) => e.aliases.map((a) => ({
-    label: a,
-    description: e.host ? `${e.host}:${e.port ?? 1521}${e.service ? '/' + e.service : ''}` : '',
-    detail: e.description.split('\n').slice(0, 3).join(' '),
-  })));
-  const sel = await vscode.window.showQuickPick(items, {
-    placeHolder: `选择 TNS 别名（解析自 ${tns.file}，共 ${items.length} 个）`,
-    ignoreFocusOut: true,
-    matchOnDetail: true,
-  });
-  if (!sel) { return; }
-  cfg.tnsAlias = sel.label;
-  return credentialSteps(cfg, store, sessions, tree);
-}
-
-async function credentialSteps(cfg: ConnectionConfig, store: ConnectionStore, sessions: SessionManager, tree: ConnectionsTree): Promise<void> {
-  // 用户名 / 密码（F1-03）
-  const user = await vscode.window.showInputBox({ prompt: '用户名', value: cfg.username || (cfg.type === 'mock' ? 'HR' : ''), ignoreFocusOut: true });
-  if (user === undefined) { return; }
-  cfg.username = user.trim();
-  const pwd = await vscode.window.showInputBox({
-    prompt: '密码', password: true, value: cfg.password ?? (cfg.type === 'mock' ? 'demo' : ''),
-    ignoreFocusOut: true, placeHolder: cfg.type === 'mock' ? '演示连接默认 demo' : '',
-  });
-  if (pwd === undefined) { return; }
-  cfg.password = pwd;
-  const savePwdPick = await vscode.window.showQuickPick([
-    { label: '保存密码（VS Code 安全存储，永不明文写入配置）', value: true },
-    { label: '不保存密码（每次连接时询问）', value: false },
-  ], { placeHolder: '密码保存策略', ignoreFocusOut: true });
-  if (!savePwdPick) { return; }
-  cfg.savePassword = savePwdPick.value;
-
-  const rolePick = await vscode.window.showQuickPick([
-    { label: 'default', value: 'default' }, { label: 'SYSDBA', value: 'sysdba' }, { label: 'SYSOPER', value: 'sysoper' },
-  ], { placeHolder: '角色', ignoreFocusOut: true });
-  if (!rolePick) { return; }
-  cfg.role = rolePick.value as ConnectionConfig['role'];
-  const roPick = await vscode.window.showQuickPick([
-    { label: '否（允许编辑数据）', value: false }, { label: '是·只读连接（禁止结果编辑与 DML 确认）', value: true },
-  ], { placeHolder: '只读连接？（生产环境建议开启）', ignoreFocusOut: true });
-  if (!roPick) { return; }
-  cfg.readOnly = roPick.value;
-
-  // 测试连接
-  const testPick = await vscode.window.showQuickPick([
-    { label: '测试连接', value: 'test' }, { label: '直接保存', value: 'save' },
-  ], { placeHolder: '下一步', ignoreFocusOut: true });
-  if (!testPick) { return; }
-  if (testPick.value === 'test') {
-    const { createDriver } = await import('./driver/registry');
-    try {
-      const tester = createDriver(cfg);
-      const r = await tester.testConnection(cfg.password);
-      if (r.ok) { vscode.window.showInformationMessage(`SQLAdmin: ✓ 连接成功 — ${r.detail}`); }
-      else {
-        const cont = await vscode.window.showErrorMessage(`SQLAdmin: ✗ ${r.detail}`, '仍然保存', '返回修改');
-        if (cont !== '仍然保存') { return credentialSteps(cfg, store, sessions, tree); }
-      }
-    } catch (e) {
-      vscode.window.showErrorMessage(`SQLAdmin: ${String(e)}`);
-    }
-  }
-  await store.save(cfg, cfg.password);
-  tree.refresh();
-  vscode.window.showInformationMessage(`SQLAdmin: 连接「${cfg.name}」已保存`);
-}

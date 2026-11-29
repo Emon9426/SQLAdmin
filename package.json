@@ -2,7 +2,7 @@
   "name": "sqladmin",
   "displayName": "SQLAdmin — Oracle Database Tools",
   "description": "Oracle database development toolkit for VS Code: connect, run SQL, edit results with commit/rollback, export, browse objects (SQL Developer-style), with PostgreSQL-ready driver abstraction.",
-  "version": "0.1.0",
+  "version": "0.12.0",
   "publisher": "EmonZhang3438",
   "license": "Apache-2.0",
   "icon": "media/icon.png",
@@ -34,27 +34,121 @@
   "main": "./dist/extension.js",
   "contributes": {
     "commands": [
-      { "command": "sqladmin.addConnection", "title": "SQLAdmin: 新建连接", "category": "SQLAdmin" },
-      { "command": "sqladmin.editConnection", "title": "编辑连接", "category": "SQLAdmin" },
-      { "command": "sqladmin.duplicateConnection", "title": "复制连接", "category": "SQLAdmin" },
-      { "command": "sqladmin.removeConnection", "title": "删除连接", "category": "SQLAdmin" },
-      { "command": "sqladmin.connect", "title": "连接", "category": "SQLAdmin" },
-      { "command": "sqladmin.disconnect", "title": "断开连接", "category": "SQLAdmin" },
-      { "command": "sqladmin.newWorksheet", "title": "新建 SQL 工作台", "category": "SQLAdmin" },
-      { "command": "sqladmin.runStatement", "title": "执行当前语句", "category": "SQLAdmin" },
-      { "command": "sqladmin.runScript", "title": "作为脚本执行", "category": "SQLAdmin" },
-      { "command": "sqladmin.commitTransaction", "title": "提交 (COMMIT)", "category": "SQLAdmin" },
-      { "command": "sqladmin.rollbackTransaction", "title": "回滚 (ROLLBACK)", "category": "SQLAdmin" },
-      { "command": "sqladmin.previewChanges", "title": "预览待提交更改", "category": "SQLAdmin" },
-      { "command": "sqladmin.discardAllChanges", "title": "丢弃全部未提交更改", "category": "SQLAdmin" },
-      { "command": "sqladmin.exportResults", "title": "导出结果", "category": "SQLAdmin" },
-      { "command": "sqladmin.openTableData", "title": "查看表数据", "category": "SQLAdmin" },
-      { "command": "sqladmin.viewDdl", "title": "查看 DDL", "category": "SQLAdmin" },
-      { "command": "sqladmin.generateSelect", "title": "生成 SELECT 骨架", "category": "SQLAdmin" },
-      { "command": "sqladmin.generateInsert", "title": "生成 INSERT 骨架", "category": "SQLAdmin" },
-      { "command": "sqladmin.refreshTree", "title": "刷新对象树", "category": "SQLAdmin" },
-      { "command": "sqladmin.showOutputChannel", "title": "显示输出通道", "category": "SQLAdmin" },
-      { "command": "sqladmin.createDemoConnection", "title": "创建演示连接 (Mock, 无需数据库)", "category": "SQLAdmin" }
+      {
+        "command": "sqladmin.addConnection",
+        "title": "SQLAdmin: 新建连接",
+        "category": "SQLAdmin"
+      },
+      {
+        "command": "sqladmin.editConnection",
+        "title": "编辑连接",
+        "category": "SQLAdmin"
+      },
+      {
+        "command": "sqladmin.duplicateConnection",
+        "title": "复制连接",
+        "category": "SQLAdmin"
+      },
+      {
+        "command": "sqladmin.removeConnection",
+        "title": "删除连接",
+        "category": "SQLAdmin"
+      },
+      {
+        "command": "sqladmin.connect",
+        "title": "连接",
+        "category": "SQLAdmin"
+      },
+      {
+        "command": "sqladmin.disconnect",
+        "title": "断开连接",
+        "category": "SQLAdmin"
+      },
+      {
+        "command": "sqladmin.newWorksheet",
+        "title": "新建 SQL 工作台",
+        "category": "SQLAdmin"
+      },
+      {
+        "command": "sqladmin.newTestWindow",
+        "title": "新建 Test 窗口 (PL/SQL 运行)",
+        "category": "SQLAdmin"
+      },
+      {
+        "command": "sqladmin.newExplainWindow",
+        "title": "新建执行计划窗口",
+        "category": "SQLAdmin"
+      },
+      {
+        "command": "sqladmin.newProgramWindow",
+        "title": "新建程序窗口 (编译 PL/SQL 单元)",
+        "category": "SQLAdmin"
+      },
+      {
+        "command": "sqladmin.runStatement",
+        "title": "执行当前语句",
+        "category": "SQLAdmin"
+      },
+      {
+        "command": "sqladmin.runScript",
+        "title": "作为脚本执行",
+        "category": "SQLAdmin"
+      },
+      {
+        "command": "sqladmin.commitTransaction",
+        "title": "提交 (COMMIT)",
+        "category": "SQLAdmin"
+      },
+      {
+        "command": "sqladmin.rollbackTransaction",
+        "title": "回滚 (ROLLBACK)",
+        "category": "SQLAdmin"
+      },
+      {
+        "command": "sqladmin.previewChanges",
+        "title": "预览待提交更改",
+        "category": "SQLAdmin"
+      },
+      {
+        "command": "sqladmin.discardAllChanges",
+        "title": "丢弃全部未提交更改",
+        "category": "SQLAdmin"
+      },
+      {
+        "command": "sqladmin.exportResults",
+        "title": "导出结果",
+        "category": "SQLAdmin"
+      },
+      {
+        "command": "sqladmin.openTableData",
+        "title": "查看表数据",
+        "category": "SQLAdmin"
+      },
+      {
+        "command": "sqladmin.viewDdl",
+        "title": "查看 DDL",
+        "category": "SQLAdmin"
+      },
+      {
+        "command": "sqladmin.generateSelect",
+        "title": "生成 SELECT 骨架",
+        "category": "SQLAdmin"
+      },
+      {
+        "command": "sqladmin.generateInsert",
+        "title": "生成 INSERT 骨架",
+        "category": "SQLAdmin"
+      },
+      {
+        "command": "sqladmin.refreshTree",
+        "title": "刷新对象树",
+        "category": "SQLAdmin"
+      },
+      {
+        "command": "sqladmin.showOutputChannel",
+        "title": "显示输出通道",
+        "category": "SQLAdmin"
+      }
     ],
     "keybindings": [
       {
@@ -107,34 +201,42 @@
     "views": {
       "sqladmin-explorer": [
         {
-          "id": "sqladmin.connections",
-          "name": "连接"
+          "type": "webview",
+          "id": "sqladmin.objectBrowser",
+          "name": "对象浏览器"
         }
       ]
     },
     "viewsWelcome": [
       {
         "view": "sqladmin.connections",
-        "contents": "尚未创建数据库连接。\n[新建连接](command:sqladmin.addConnection)\n[创建演示连接 (Mock, 无需数据库)](command:sqladmin.createDemoConnection)\n要了解 SQLAdmin 功能，请查看 README。"
+        "contents": "尚未创建数据库连接。\n[新建连接](command:sqladmin.addConnection)\n要了解 SQLAdmin 功能，请查看 README。"
       }
     ],
-    "menus": {
-      "view/item/context": [
-        { "command": "sqladmin.editConnection", "when": "view == sqladmin.connections && viewItem == connection" },
-        { "command": "sqladmin.duplicateConnection", "when": "view == sqladmin.connections && viewItem == connection" },
-        { "command": "sqladmin.removeConnection", "when": "view == sqladmin.connections && viewItem == connection" },
-        { "command": "sqladmin.disconnect", "when": "view == sqladmin.connections && viewItem == connection" },
-        { "command": "sqladmin.openTableData", "when": "view == sqladmin.connections && viewItem == object.table" },
-        { "command": "sqladmin.viewDdl", "when": "view == sqladmin.connections && viewItem =~ /^object/" },
-        { "command": "sqladmin.generateSelect", "when": "view == sqladmin.connections && viewItem == object.table" },
-        { "command": "sqladmin.generateInsert", "when": "view == sqladmin.connections && viewItem == object.table" }
-      ]
-    },
+    "menus": {},
     "languages": [
       {
         "id": "sqladmin-sql",
-        "aliases": ["SQLAdmin SQL", "SQL"],
-        "extensions": [".sql"],
+        "aliases": [
+          "SQLAdmin SQL",
+          "SQL"
+        ],
+        "extensions": [
+          ".sql",
+          ".prc",
+          ".fnc",
+          ".pkh",
+          ".pkb",
+          ".trg",
+          ".typ",
+          ".tyb",
+          ".tps",
+          ".tpb",
+          ".vw",
+          ".seq",
+          ".spb",
+          ".sps"
+        ],
         "configuration": "./language/plsql.language-configuration.json"
       }
     ],
@@ -158,6 +260,16 @@
           "default": "(NULL)",
           "description": "结果网格中 NULL 的显示文本"
         },
+        "sqladmin.results.maxLoadedRows": {
+          "type": "number",
+          "default": 100000,
+          "description": "结果网格累计加载行数上限：达到后停止自动续批（滚动取数），可通过「导出 → 全部行」流式获取全量"
+        },
+        "sqladmin.results.autoFetchMore": {
+          "type": "boolean",
+          "default": true,
+          "description": "网格滚动接近底部时自动续批拉取下一批（F2-04）；关闭后仅可通过底部「继续获取」按钮手动拉取"
+        },
         "sqladmin.export.batchSize": {
           "type": "number",
           "default": 5000,
@@ -175,7 +287,10 @@
         },
         "sqladmin.oracle.mode": {
           "type": "string",
-          "enum": ["thin", "thick"],
+          "enum": [
+            "thin",
+            "thick"
+          ],
           "default": "thin",
           "description": "Oracle 驱动模式：thin 纯 JS 免客户端(12.1+)；thick 需本机 Oracle Client(11.2+)"
         },
@@ -205,6 +320,7 @@
     "build:test": "tsc -p tsconfig.json",
     "test:unit": "npm run build:test && mocha out/test/unit/**/*.test.js --reporter spec --timeout 20000",
     "test:integration": "npm run build:test && node out/test/integration/runTest.js",
+    "test:oracle": "npm run build:test && mocha out/test/integration/oracle.test.js --reporter spec --timeout 180000",
     "test": "npm run test:unit && npm run test:integration",
     "package:vsix": "vsce package"
   },
@@ -216,11 +332,12 @@
     "@types/node": "^20.14.0",
     "@types/vscode": "^1.85.0",
     "@vscode/test-electron": "^2.4.0",
+    "@vscode/vsce": "^2.29.0",
     "esbuild": "^0.21.5",
     "exceljs": "^4.4.0",
+    "jsdom": "^29.1.1",
     "mocha": "^10.4.0",
     "sql-formatter": "^15.2.0",
-    "@vscode/vsce": "^2.29.0",
     "typescript": "^5.4.5"
   }
 }

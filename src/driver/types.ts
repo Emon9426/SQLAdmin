@@ -1,10 +1,10 @@
 /**
  * SQLAdmin 驱动抽象层（需求 F7-01）。
- * 所有功能仅依赖本接口；Oracle/Mock/PostgreSQL 驱动各自实现，
+ * 所有功能仅依赖本接口；Oracle/PostgreSQL 驱动各自实现，
  * UI 与核心层通过 registry 获取驱动实例。
  */
 
-export type ConnectionType = 'oracle' | 'mock' | 'postgres';
+export type ConnectionType = 'oracle' | 'postgres';
 
 /** 连接寻址模式（F1-01/F1-05） */
 export type AddressMode = 'basic' | 'tns' | 'connstring';
@@ -38,7 +38,7 @@ export function newConnectionConfig(partial: Partial<ConnectionConfig> = {}): Co
     name: partial.name ?? 'New Connection',
     type: partial.type ?? 'oracle',
     mode: partial.mode ?? 'basic',
-    host: partial.host ?? 'localhost',
+    host: partial.host ?? '127.0.0.1',
     port: partial.port ?? 1521,
     serviceName: partial.serviceName ?? '',
     tnsAlias: partial.tnsAlias ?? '',
@@ -55,11 +55,16 @@ export function newConnectionConfig(partial: Partial<ConnectionConfig> = {}): Co
 
 export type ObjectType =
   | 'TABLE' | 'VIEW' | 'MATERIALIZED VIEW' | 'SEQUENCE' | 'PROCEDURE'
-  | 'FUNCTION' | 'PACKAGE' | 'TRIGGER' | 'SYNONYM' | 'TYPE' | 'JOB' | 'DB LINK';
+  | 'FUNCTION' | 'PACKAGE' | 'PACKAGE BODY' | 'TRIGGER' | 'SYNONYM' | 'TYPE'
+  | 'TYPE BODY' | 'INDEX' | 'JOB' | 'DB LINK';
 
+/**
+ * 对象树分类（F5-01）：PL/SQL Developer 风格——连接下直接按对象类型分组，
+ * 浏览的 Schema 由选择器决定（默认会话 currentSchema）。代码对象在前、存储对象在后。
+ */
 export const OBJECT_TYPES: readonly ObjectType[] = [
-  'TABLE', 'VIEW', 'MATERIALIZED VIEW', 'SEQUENCE', 'PROCEDURE',
-  'FUNCTION', 'PACKAGE', 'TRIGGER', 'SYNONYM', 'TYPE',
+  'FUNCTION', 'PROCEDURE', 'PACKAGE', 'PACKAGE BODY', 'TYPE', 'TYPE BODY',
+  'TRIGGER', 'TABLE', 'INDEX', 'VIEW', 'MATERIALIZED VIEW', 'SEQUENCE', 'SYNONYM',
 ] as const;
 
 export interface DbObjectRef {
@@ -105,6 +110,11 @@ export interface ExecuteOptions {
   maxRows?: number;
   /** 需要可编辑结果时，驱动按需注入 ROWID（仅简单单表查询） */
   preferEditable?: boolean;
+  /**
+   * 无状态分页（F2-04 大表分批取数）：OFFSET/FETCH 每批一条新查询，不占游标。
+   * 仅对 SELECT 生效；驱动多取 1 行以精确判定 truncated。
+   */
+  page?: { offset: number; limit: number };
 }
 
 /** 行级变更（F3-05..08） */
@@ -120,7 +130,7 @@ export interface DriverCapabilities {
   supportsDbmsOutput: boolean;
   supportsExplainPlan: boolean;
   supportsDebug: boolean;
-  dialect: 'oracle' | 'postgres' | 'mock';
+  dialect: 'oracle' | 'postgres';
 }
 
 export interface ConnectTestResult { ok: boolean; detail: string }

@@ -1,6 +1,6 @@
 /**
  * 集成测试入口：通过 @vscode/test-electron 启动独立 VS Code 实例加载扩展。
- * 全部流程跑在 Mock 驱动上（本机无 Oracle，模拟测试，需求 §8）。
+ * 流程跑在真实 Oracle 上（本机 127.0.0.1:1521/orcl HR；不可达时套件自动跳过）。
  */
 const path = require('path');
 

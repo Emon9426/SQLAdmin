@@ -82,7 +82,6 @@ function firstMatch(s: string, re: RegExp): string | undefined {
 export function findTnsFile(customPath: string): string | undefined {
   const fs = require('fs') as typeof import('fs');
   const path = require('path') as typeof import('path');
-  const os = require('os') as typeof import('os');
 
   const candidates: string[] = [];
   if (customPath) {
@@ -97,8 +96,11 @@ export function findTnsFile(customPath: string): string | undefined {
     candidates.push(path.join(oracleHome, 'network', 'admin', 'tnsnames.ora'));
   }
   // 常见 Instant Client 位置
-  candidates.push(path.join(os.homedir(), 'oracle', 'network', 'admin', 'tnsnames.ora'));
-  candidates.push(path.join(os.homedir(), '.oracle', 'network', 'admin', 'tnsnames.ora')); // Windows Instant Client 惯例
+  const homedir = (require('os') as typeof import('os')).homedir();
+  candidates.push(path.join(homedir, 'oracle', 'network', 'admin', 'tnsnames.ora'));
+  candidates.push(path.join(homedir, '.oracle', 'network', 'admin', 'tnsnames.ora')); // Windows Instant Client 惯例
+  // 数据库服务器安装目录（无 TNS_ADMIN/ORACLE_HOME 时兜底，如 C:\Oracle\<home>\network\admin）
+  candidates.push(...oracleInstallHomeCandidates());
 
   for (const c of candidates) {
     try {
@@ -108,6 +110,48 @@ export function findTnsFile(customPath: string): string | undefined {
     }
   }
   return undefined;
+}
+
+/** 扫描常见数据库安装根目录下的 network/admin/tnsnames.ora（OFA 布局，有界扫描） */
+function oracleInstallHomeCandidates(): string[] {
+  const fs = require('fs') as typeof import('fs');
+  const path = require('path') as typeof import('path');
+  const roots = process.platform === 'win32'
+    ? ['C:\\Oracle', 'D:\\Oracle', 'E:\\Oracle', 'C:\\app', 'D:\\app']
+    : ['/u01/app/oracle/product', '/u01/app/oracle', '/opt/oracle'];
+  const out: string[] = [];
+  const pushAdmin = (home: string) => out.push(path.join(home, 'network', 'admin', 'tnsnames.ora'));
+  for (const root of roots) {
+    let level1: string[] = [];
+    try {
+      level1 = fs.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => path.join(root, d.name));
+    } catch {
+      continue; // 根目录不存在或不可读
+    }
+    for (const dir of level1) {
+      pushAdmin(dir); // 布局1：<root>\<home>\network\admin（如 C:\Oracle\WINDOWS.X64_193000_db_home）
+      try {
+        // 布局2：<root>\<user>\product\<version>\dbhome_1\network\admin（如 C:\app\emon\product\19.0.0\dbhome_1）
+        for (const ver of fs.readdirSync(path.join(dir, 'product'), { withFileTypes: true })) {
+          if (ver.isDirectory()) { pushAdmin(path.join(dir, 'product', ver.name, 'dbhome_1')); }
+        }
+      } catch {
+        /* 无 product 子目录 */
+      }
+    }
+  }
+  return out;
+}
+
+/** localhost → 127.0.0.1：Windows 上 Node 将 localhost 解析为 IPv6(::1) 优先，而 Oracle 监听器常仅监听 IPv4 回环 */
+export function toIpv4Loopback(host: string): string {
+  const h = host.trim();
+  return /^localhost$/i.test(h) ? '127.0.0.1' : h;
+}
+
+/** 连接描述符内的 (HOST = localhost) 归一化为 127.0.0.1（原因同 toIpv4Loopback） */
+export function normalizeDescriptorHosts(descriptor: string): string {
+  return descriptor.replace(/\(\s*HOST\s*=\s*localhost\s*\)/gi, '(HOST = 127.0.0.1)');
 }
 
 export function loadTnsAliases(customPath: string): { file?: string; entries: TnsEntry[]; error?: string } {

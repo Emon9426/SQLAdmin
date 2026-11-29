@@ -8,6 +8,7 @@ import {
 } from './types';
 import { generateDml } from '../core/changeset';
 import { splitSql } from '../core/splitter';
+import { loadTnsAliases, normalizeDescriptorHosts, toIpv4Loopback } from '../core/tns';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type OracleDB = any;
@@ -24,9 +25,19 @@ export function configureOracleMode(mode: 'thin' | 'thick', libDir?: string): vo
 let configuredMode: 'thin' | 'thick' = 'thin';
 let configuredLibDir: string | undefined;
 
+/** 由扩展激活时根据设置调用（sqladmin.tns.customPath）：连接未单独指定 tnsFile 时的兜底路径 */
+export function configureTnsCustomPath(customPath: string): void {
+  tnsCustomPath = customPath;
+}
+let tnsCustomPath = '';
+
 function loadOracledb(): OracleDB {
   if (!oracledbModule) {
     oracledbModule = require('oracledb');
+    // LOB 列不再以 Lob 流对象返回（webview postMessage 无法序列化）：
+    // CLOB/NCLOB → string；BLOB → Buffer（展示层转 hex 预览）。全局属性对 execute/executeStream 一并生效
+    oracledbModule.fetchAsString = [oracledbModule.CLOB, oracledbModule.NCLOB];
+    oracledbModule.fetchAsBuffer = [oracledbModule.BLOB];
   }
   if (configuredMode === 'thick' && !thickInited) {
     oracledbModule.initOracleClient(configuredLibDir ? { libDir: configuredLibDir } : undefined);
@@ -43,10 +54,53 @@ const CAPS: DriverCapabilities = {
   dialect: 'oracle',
 };
 
-function buildConnectString(cfg: ConnectionConfig): string {
-  if (cfg.mode === 'connstring') { return cfg.connectString; }
-  if (cfg.mode === 'tns') { return cfg.tnsAlias; }
-  return `${cfg.host}:${cfg.port}/${cfg.serviceName}`;
+/**
+ * 解析最终交给 node-oracledb 的 connectString：
+ * - basic：host 中 localhost 归一化为 127.0.0.1（Windows 上 Node 优先解析 IPv6 ::1，而监听器常仅监听 IPv4）；
+ * - tns：自行定位并解析 tnsnames.ora，把别名展开为完整描述符（thin 模式默认找不到 tnsnames.ora → NJS-516）；
+ * - connstring：Easy Connect / 描述符中的 localhost 同样归一化。
+ */
+export async function resolveConnectString(cfg: ConnectionConfig): Promise<string> {
+  if (cfg.mode === 'connstring') {
+    const s = cfg.connectString.trim();
+    if (!s) { throw new Error('ORA-12154: 连接串为空——请填写 host:port/service 或完整连接描述符'); }
+    return normalizeDescriptorHosts(s.replace(/^localhost(\s*[:/])/i, '127.0.0.1$1'));
+  }
+  if (cfg.mode === 'tns') {
+    const alias = cfg.tnsAlias.trim();
+    if (!alias) { throw new Error('ORA-12154: TNS 别名为空——请在连接配置中填写 tnsnames.ora 中的别名'); }
+    const tns = loadTnsAliases(cfg.tnsFile || tnsCustomPath);
+    if (tns.error && tns.entries.length === 0) {
+      throw new Error(`ORA-12154: ${tns.error}，无法解析 TNS 别名 "${alias}"`);
+    }
+    const wanted = alias.toUpperCase();
+    const entry = tns.entries.find((e) => e.aliases.some((a) => a.toUpperCase() === wanted));
+    if (!entry) {
+      const available = [...new Set(tns.entries.flatMap((e) => e.aliases))].slice(0, 12).join(', ');
+      throw new Error(`ORA-12154: tnsnames.ora（${tns.file}）中未找到别名 "${alias}"${available ? `——可用别名：${available}` : ''}`);
+    }
+    return normalizeDescriptorHosts(entry.description);
+  }
+  return `${toIpv4Loopback(cfg.host)}:${cfg.port}/${cfg.serviceName}`;
+}
+
+/**
+ * 服务名误填为 TNS 别名时的定向提示：监听器返回 NJS-518/ORA-12514 且该"服务名"
+ * 恰为 tnsnames.ora 别名（如 ORCLLOCAL），提示切换寻址模式。
+ */
+function withServiceHint(cfg: ConnectionConfig, message: string): string {
+  if (cfg.mode !== 'basic' || !/NJS-518|ORA-12514/.test(message)) { return message; }
+  const svc = cfg.serviceName.trim().toUpperCase();
+  if (!svc) { return message; }
+  try {
+    const tns = loadTnsAliases(cfg.tnsFile || tnsCustomPath);
+    if (tns.entries.some((e) => e.aliases.some((a) => a.toUpperCase() === svc))) {
+      return `${message}\n提示："${cfg.serviceName}" 是 tnsnames.ora 中的 TNS 别名而非数据库服务名——请把寻址模式改为「TNS 别名」再试`;
+    }
+  } catch {
+    /* 提示失败不影响原错误 */
+  }
+  return message;
 }
 
 /** 判断 SELECT 是否为「简单单表查询」→ 可编辑（F3-10） */
@@ -97,11 +151,36 @@ export function rewriteEditableSelect(sql: string, defaultSchema: string): { sql
   };
 }
 
+/**
+ * 无状态分页改写（F2-04 大表分批取数）：OFFSET/FETCH 每批一条新查询，不占游标。
+ * - 可编辑（简单单表）：先注入 __ROWID__ 投影；无顶层 ORDER BY 时补 ORDER BY "__ROWID__"
+ *   （ROWID 即物理序，稳定且通常免额外排序）；
+ * - 只读（JOIN/聚合等）：SELECT * FROM (<sql>) 包装（列名与投影原样保留），翻页稳定性依赖服务端行序；
+ * - 已有顶层 ORDER BY：原样保留排序，仅追加 OFFSET。
+ *   （ORDER BY 检测为宽松正则，子查询内 ORDER BY 的误判会退化为"依赖服务端行序"，与只读分支一致）
+ * 注：OFFSET/FETCH 需 Oracle 12c+（execute 内按 serverMajor 拦截）。
+ */
+export function buildPagedSql(
+  sql: string, defaultSchema: string, offset: number, limit: number, preferEditable = true,
+): { sql: string; binds: Record<string, number>; editable?: { schema: string; table: string; rowIdColumn: string } } {
+  const body = sql.trim().replace(/;+\s*$/, '');
+  const rewritten = preferEditable ? rewriteEditableSelect(body, defaultSchema) : undefined;
+  let result = rewritten ? rewritten.sql : body;
+  if (!/\border\s+by\b/i.test(body)) {
+    result = rewritten ? `${result} ORDER BY "__ROWID__"` : `SELECT * FROM (${result}) sqladmin_page`;
+  }
+  result += ` OFFSET :sqladmin_off ROWS FETCH NEXT :sqladmin_lim ROWS ONLY`;
+  // 注：bind 名不可以下划线开头——node-oracledb thin 的占位符扫描器不识别 :__xxx（NJS-098）
+  return { sql: result, binds: { sqladmin_off: offset, sqladmin_lim: limit }, editable: rewritten?.editable };
+}
+
 export class OracleDriver implements IDbDriver {
   readonly capabilities = CAPS;
   readonly config: ConnectionConfig;
   currentSchema = '';
   private conn: OracleConnection | undefined;
+  /** 服务器主版本（connect 时探测；V$VERSION 不可读时按 19 乐观处理）——用于拦截 11g 的分页请求 */
+  private serverMajor = 19;
 
   constructor(cfg: ConnectionConfig) {
     this.config = cfg;
@@ -119,13 +198,24 @@ export class OracleDriver implements IDbDriver {
     const opts: Record<string, unknown> = {
       user: this.config.username,
       password: pwd,
-      connectString: buildConnectString(this.config),
+      connectString: await resolveConnectString(this.config),
     };
     if (this.config.role === 'sysdba') { opts.privilege = oracledb.SYSDBA; }
     else if (this.config.role === 'sysoper') { opts.privilege = oracledb.SYSOPER; }
-    this.conn = await oracledb.getConnection(opts);
+    try {
+      this.conn = await oracledb.getConnection(opts);
+    } catch (e: any) {
+      throw new Error(withServiceHint(this.config, e.message ?? String(e)));
+    }
     const schemaRes = await this.conn.execute('SELECT SYS_CONTEXT(\'USERENV\', \'CURRENT_SCHEMA\') FROM DUAL', [], { outFormat: oracledb.OUT_FORMAT_ARRAY });
     this.currentSchema = String(schemaRes.rows[0][0]).toUpperCase();
+    try {
+      const ver = await this.conn.execute(
+        'SELECT REGEXP_SUBSTR(BANNER, \'\\d+\', 1, 1) FROM V$VERSION WHERE ROWNUM = 1', [],
+        { outFormat: oracledb.OUT_FORMAT_ARRAY },
+      );
+      this.serverMajor = parseInt(String(ver.rows[0]?.[0] ?? ''), 10) || 19;
+    } catch { /* V$VERSION 无权限等：不阻断连接，按 12c+ 处理 */ }
     await this.conn.execute('BEGIN DBMS_OUTPUT.ENABLE(NULL); END;', [], {});
   }
 
@@ -137,13 +227,13 @@ export class OracleDriver implements IDbDriver {
       const conn = await oracledb.getConnection({
         user: this.config.username,
         password: pwd,
-        connectString: buildConnectString(this.config),
+        connectString: await resolveConnectString(this.config),
       });
       const v = await conn.execute('SELECT BANNER FROM V$VERSION WHERE ROWNUM = 1', [], { outFormat: oracledb.OUT_FORMAT_ARRAY });
       await conn.close();
       return { ok: true, detail: String(v.rows[0]?.[0] ?? '连接成功') };
     } catch (e: any) {
-      return { ok: false, detail: `${e.message ?? String(e)}` };
+      return { ok: false, detail: withServiceHint(this.config, `${e.message ?? String(e)}`) };
     }
   }
 
@@ -163,18 +253,35 @@ export class OracleDriver implements IDbDriver {
     const conn = this.conn;
     if (!conn) { return { sql, kind: 'OTHER', durationMs: 0, error: 'ORA-03114: 未连接' }; }
     const kind = this.classify(sql);
+    // 无状态分页（F2-04）：仅 SELECT 生效；11g 无 OFFSET/FETCH，提前拦截给出定向指引
+    const page = kind === 'SELECT' ? opts.page : undefined;
+    if (page && this.serverMajor < 12) {
+      return {
+        sql, kind, durationMs: 0,
+        error: `ORA-00933: 续批分页需 Oracle 12c+（当前 ${this.serverMajor}）——请用结果面板「导出 → 全部行」获取全量`,
+      };
+    }
     try {
       let execSql = sql;
+      let execBinds = binds ?? {};
       let editable: QueryResult['editable'];
-      if (kind === 'SELECT' && opts.preferEditable !== false && this.capabilities.editableResults) {
+      if (page) {
+        // FETCH NEXT 在服务端限行，探测行需在 SQL 里就多取 1（lim = limit+1），客户端再截回 limit
+        const paged = buildPagedSql(sql, this.currentSchema, page.offset, page.limit + 1,
+          opts.preferEditable !== false && this.capabilities.editableResults);
+        execSql = paged.sql;
+        editable = paged.editable;
+        execBinds = { ...execBinds, ...paged.binds };
+      } else if (kind === 'SELECT' && opts.preferEditable !== false && this.capabilities.editableResults) {
         const rewritten = rewriteEditableSelect(sql, this.currentSchema);
         if (rewritten) {
           execSql = rewritten.sql;
           editable = rewritten.editable;
         }
       }
-      const maxRows = kind === 'SELECT' ? (opts.maxRows ?? 500) : undefined;
-      const res = await conn.execute(execSql, binds ?? {}, {
+      // 分页路径按探测窗口取行（limit+2 ≥ 服务端返回的 limit+1），截回 limit 并精确判定截断
+      const maxRows = kind === 'SELECT' ? (page ? page.limit + 2 : (opts.maxRows ?? 500)) : undefined;
+      const res = await conn.execute(execSql, execBinds, {
         outFormat: oracledb.OUT_FORMAT_ARRAY,
         autoCommit: false,
         ...(maxRows !== undefined ? { maxRows } : {}),
@@ -187,13 +294,20 @@ export class OracleDriver implements IDbDriver {
           dataType: m.dbTypeCanonical ?? String(m.dbTypeName ?? ''),
           nullable: m.nullable ?? true,
         }));
-        const rows: unknown[][] = res.rows ?? [];
-        // 注：truncated 为近似值（恰好等于 maxRows 且无更多行时会误报），
-        // UI 提示“导出全部行可获取全量”在两种情况下都是正确建议
+        let rows: unknown[][] = res.rows ?? [];
+        let truncated: boolean | undefined;
+        if (page) {
+          truncated = rows.length > page.limit;
+          if (truncated) { rows = rows.slice(0, page.limit); }
+        } else {
+          // 注：truncated 为近似值（恰好等于 maxRows 且无更多行时会误报），
+          // UI 提示“导出全部行可获取全量”在两种情况下都是正确建议
+          truncated = rows.length >= (opts.maxRows ?? 500);
+        }
         return {
           sql, kind, durationMs, columns, rows,
           rowCount: rows.length,
-          truncated: rows.length >= (opts.maxRows ?? 500),
+          truncated,
           editable, dbmsOutput: out,
         };
       }
@@ -258,7 +372,7 @@ export class OracleDriver implements IDbDriver {
 
   async listSchemas(): Promise<string[]> {
     const r = await this.execute(
-      `SELECT username FROM all_users ORDER BY username`, {}, { maxRows: 5000 },
+      `SELECT username FROM all_users ORDER BY username`, {}, { maxRows: 5000, preferEditable: false },
     );
     return (r.rows ?? []).map((row) => String(row[0]));
   }
@@ -309,9 +423,11 @@ export class OracleDriver implements IDbDriver {
 
   async getDdl(ref: DbObjectRef): Promise<string> {
     const typeMap: Record<string, string> = {
-      TABLE: 'TABLE', VIEW: 'TABLE', 'MATERIALIZED VIEW': 'MATERIALIZED_VIEW', SEQUENCE: 'SEQUENCE',
+      // VIEW 必须映射为 'VIEW'：DBMS_METADATA.GET_DDL('TABLE', 视图) 会报 ORA-31608
+      TABLE: 'TABLE', VIEW: 'VIEW', 'MATERIALIZED VIEW': 'MATERIALIZED_VIEW', SEQUENCE: 'SEQUENCE',
       PROCEDURE: 'PROCEDURE', FUNCTION: 'FUNCTION', PACKAGE: 'PACKAGE', TRIGGER: 'TRIGGER',
       SYNONYM: 'SYNONYM', TYPE: 'TYPE', JOB: 'PROCOBJ', 'DB LINK': 'DB_LINK',
+      'PACKAGE BODY': 'PACKAGE_BODY', 'TYPE BODY': 'TYPE_BODY', INDEX: 'INDEX',
     };
     const r = await this.execute(
       `SELECT DBMS_METADATA.GET_DDL(:otype, :oname, :owner) FROM DUAL`,
@@ -332,15 +448,15 @@ export class OracleDriver implements IDbDriver {
     if (!conn) { return []; }
     const lines: string[] = [];
     try {
+      // GET_LINES 的 VARRAY 绑定 thin 模式不支持（ORA-06550），改用 GET_LINE 标量循环
       for (;;) {
-        const r = await conn.execute('BEGIN DBMS_OUTPUT.GET_LINES(:lines, :nump); END;', {
-          lines: { dir: oracledbModule!.BIND_OUT, type: oracledbModule!.STRING, maxSize: 32767 },
-          nump: { val: 50, dir: oracledbModule!.BIND_INOUT, type: oracledbModule!.NUMBER },
+        const r = await conn.execute('BEGIN DBMS_OUTPUT.GET_LINE(:line, :status); END;', {
+          line: { dir: oracledbModule!.BIND_OUT, type: oracledbModule!.STRING, maxSize: 32767 },
+          status: { dir: oracledbModule!.BIND_OUT, type: oracledbModule!.NUMBER },
         }, {});
-        const out = r.outBinds.lines as string[];
-        const n = Number(r.outBinds.nump);
-        for (let i = 0; i < n; i++) { if (out[i] !== undefined && out[i] !== null) { lines.push(out[i]); } }
-        if (n < 50) { break; }
+        if (Number(r.outBinds.status) === 1) { break; } // 1 = 无更多行
+        lines.push(String(r.outBinds.line));
+        if (lines.length >= 500) { break; } // 防御性上限
       }
     } catch {
       /* DBMS_OUTPUT 不可用时静默 */
