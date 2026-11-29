@@ -28,3 +28,6 @@ Thumbs.db
 # ZCode 会话产物不入库，只保留可复用的工作流定义
 .zcode/*
 !.zcode/workflows/
+
+# Qoder IDE 生成的 repowiki（中文文件名，混入 vsix 会被市场上传管线归一成 ? 后互撞报重复键）
+.qoder/
